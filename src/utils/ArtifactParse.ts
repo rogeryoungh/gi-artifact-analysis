@@ -1,5 +1,5 @@
 import type { OcrResult } from "../services/OcrService";
-import { Substats, type Artifact, type Substat, type SubstatKey } from "./Artifact";
+import { Substats, validateArtifact, type Artifact, type Substat, type SubstatKey } from "./Artifact";
 import type { Box } from "./Box";
 
 const levelPattern = /^\+(?:\d|1\d|20)$/;
@@ -18,7 +18,6 @@ function parseSubstat(label: string, rawValue: string): Substat {
 
 	const digits = percent ? rawValue.slice(0, -1) : rawValue;
 	const value = numberPattern.test(digits) ? Number(digits.replaceAll(",", "")) : NaN;
-	if (!Number.isFinite(value) || value <= 0) throw new Error(`无法读取副词条「${label}」的数值`);
 	return { key: key as SubstatKey, value };
 }
 
@@ -29,8 +28,7 @@ export function parseArtifact(data: OcrResult[]): Artifact {
 	const level = Number(rows[levelIndex].text.trim().slice(1));
 	const first = levelIndex + 1;
 	const used = new Set<OcrResult>();
-	let substats: [Substat, ...Substat[]] | undefined;
-	let seen = 0;
+	const substats: Substat[] = [];
 
 	// 等级以上的行不参与解析；那里可能是主词条。
 	for (let i = first; i < rows.length; i++) {
@@ -59,13 +57,10 @@ export function parseArtifact(data: OcrResult[]): Artifact {
 			stat = parseSubstat(text, valueRow.text.trim());
 		}
 
-		const bit = 1 << stat.key;
-		if (seen & bit) throw new Error(`副词条「${Substats[stat.key].shortName}」重复，请检查截图`);
-		seen |= bit;
-		if (substats) substats.push(stat);
-		else substats = [stat];
+		substats.push(stat);
 	}
 
-	if (!substats || substats.length > 4) throw new Error("未能读取副词条，请重新截取完整词条区域");
-	return { level, substats };
+	const result = validateArtifact({ level, substats });
+	if ("error" in result) throw new Error(result.error);
+	return result.artifact;
 }

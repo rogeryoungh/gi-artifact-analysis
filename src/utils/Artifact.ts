@@ -35,11 +35,26 @@ export interface Artifact {
 	readonly substats: readonly [Substat, ...Substat[]];
 }
 
-export function formatArtifact({ level, substats }: Artifact): string {
-	let description = `等级 ${level}`;
-	for (const { key, value } of substats) {
-		const { name, percent } = Substats[key];
-		description += `，${name} ${percent ? `${value.toFixed(1)}%` : value}`;
+interface ArtifactDraft {
+	readonly level?: number;
+	readonly substats: readonly { readonly key?: SubstatKey; readonly value?: number }[];
+}
+
+export function validateArtifact({ level, substats }: ArtifactDraft): { artifact: Artifact } | { error: string } {
+	if (level === undefined || !Number.isInteger(level) || level < 0 || level > 20) {
+		return { error: "强化等级须为 0 到 20 的整数" };
 	}
-	return description;
+	if (!substats.length || substats.length > 4) return { error: "请填写 1 到 4 条副词条" };
+
+	let seen = 0;
+	for (const { key, value } of substats) {
+		if (key === undefined) return { error: "请选择副词条类型" };
+		if (value === undefined || !Number.isFinite(value) || value <= 0) {
+			return { error: `副词条「${Substats[key].shortName}」须填写大于 0 的数值` };
+		}
+		const bit = 1 << key;
+		if (seen & bit) return { error: `副词条「${Substats[key].shortName}」重复` };
+		seen |= bit;
+	}
+	return { artifact: { level, substats: substats as Artifact["substats"] } };
 }

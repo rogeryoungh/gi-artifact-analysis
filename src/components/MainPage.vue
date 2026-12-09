@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import ArtifactResultEditor from "./ArtifactResultEditor.vue";
 import CharacterPresetsPage from "./CharacterPresetsPage.vue";
 import ImageUploaderButton from "./ImageUploaderButton.vue";
 import { OcrService } from "../services/OcrService";
@@ -7,7 +8,8 @@ import {
   CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from "chart.js";
-import { formatArtifact, type Artifact } from "../utils/Artifact";
+import type { Artifact } from "../utils/Artifact";
+import type { ArtifactFieldSelection } from "../utils/ArtifactFields";
 import { parseArtifact } from "../utils/ArtifactParse";
 import { calculateScoreDistribution, scoreDistributionToCurve } from "../utils/ArtifactScore";
 import { loadCharacterPresets } from "../utils/CharacterPresets";
@@ -28,7 +30,9 @@ let modelReady: Promise<void> | undefined;
 let pendingImage: File | undefined;
 const analyzing = ref(false);
 const result = shallowRef<Artifact | null>(null);
-const artifactDescription = computed(() => result.value && formatArtifact(result.value));
+const recognizedArtifact = shallowRef<Artifact | null>(null);
+const imageRevision = ref(0);
+const fieldSelection = shallowRef<ArtifactFieldSelection>();
 const chartPresetId = ref<number | null>(null);
 const rows = computed(() => {
   const artifact = result.value;
@@ -113,10 +117,11 @@ watch(chartCanvas, (canvas, _, onCleanup) => {
 });
 
 watch(chartRow, row => {
-  if (!row?.score) {
+  if (!row) {
     chartPresetId.value = null;
     return;
   }
+  if (!row.score) return;
   const { labels, density, cumulative } = scoreDistributionToCurve(row.score);
   chartData.labels = labels;
   chartData.datasets[0].data = density;
@@ -131,6 +136,9 @@ async function showChart(id: number) {
 }
 
 async function selectImage(file: File) {
+  imageRevision.value++;
+  recognizedArtifact.value = null;
+  fieldSelection.value = undefined;
   pendingImage = file;
   result.value = null;
   chartPresetId.value = null;
@@ -149,6 +157,7 @@ async function selectImage(file: File) {
       console.log("OCR 结果", recognized);
       const artifact = parseArtifact(recognized);
       console.log("配对结果", artifact);
+      recognizedArtifact.value = artifact;
       result.value = artifact;
     } catch (error) {
       if (!pendingImage) {
@@ -187,9 +196,8 @@ async function selectImage(file: File) {
           </template>
           <ImageUploaderButton class="h-80" :active="!showPresets" @update="selectImage" />
           <p v-if="analyzing" class="mt-4 text-sm text-muted" role="status">正在识别…</p>
-          <p v-else-if="result" class="mt-4 text-sm leading-relaxed" aria-live="polite">
-            识别结果：{{ artifactDescription }}。
-          </p>
+          <ArtifactResultEditor v-if="imageRevision" :key="imageRevision" :recognized="recognizedArtifact"
+            :recognizing="analyzing" v-model="fieldSelection" class="mt-4" @change="result = $event" />
         </UCard>
       </div>
       <UCard class="min-w-0 flex-3">
