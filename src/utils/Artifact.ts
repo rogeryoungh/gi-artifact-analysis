@@ -124,100 +124,145 @@ export function equipmentToString(equipment: Equipment): string {
 	return ret.join("，");
 }
 
-export function equipmentToVector(equipment: Equipment): number[] {
+export function equipmentToRollTenths(equipment: Equipment): number[] {
 	const { subAttrs } = equipment;
-	const arr = new Array(10).fill(0);
+	if (subAttrs.length === 0 || subAttrs.length > 4) {
+		throw new Error("未能读取副词条，请重新截取完整词条区域");
+	}
+
+	const rolls = new Array<number>(SubAttrBasis.length).fill(0);
 	for (const { key, value } of subAttrs) {
 		const percentRate = hasPercentValue(key) ? 100 : 1;
-		const rate = value / SubAttrBasis[key] * percentRate;
-		arr[key] = Math.round(rate * 10) / 10;
+		const tenths = Math.round(value / SubAttrBasis[key] * percentRate * 10);
+		if (!Number.isFinite(tenths) || tenths <= 0 || rolls[key] !== 0) {
+			throw new Error(`无法读取副词条「${AttrName[key]}」，请检查截图`);
+		}
+		rolls[key] = tenths;
 	}
-	return arr;
+	return rolls;
 }
 
-export function calculateScore(lv: number, targetLv: number, arr: number[], weights: number[]): number[] {
-	const P_LIST = [0.7, 0.8, 0.9, 1.0];
+const POINT_SCALE = 7.8 / 1000;
+const ROLL_TIERS = [7, 8, 9, 10];
+const SINGLE_OUTCOME = new Uint32Array([1]);
 
-	const results: number[] = [];
+export interface ScoreDistribution {
+	p20: number;
+	p50: number;
+	p90: number;
+	basePoints: number;
+	counts: Uint32Array;
+	outcomes: number;
+}
 
-	const nextLv = (curLv: number) => {
-		const next = curLv + 4;
-		return next - (next % 4);
-	}
-
-	const dfs4 = (weight4: number[]) => {
-		const _dfs = (curLv: number, curScore: number) => {
-			if (curLv >= targetLv) {
-				results.push(curScore);
-				return;
-			}
-			for (const w of weight4) {
-				for (const p of P_LIST) {
-					const nextScore = curScore + p * w;
-					_dfs(nextLv(curLv), nextScore);
-				}
-			}
-		}
-		return _dfs;
-	}
-
-	const getScore = (curArr: number[]) => {
-		let sum = 0;
-		for (let i = 0; i < curArr.length; i++) {
-			if (curArr[i] > 0) {
-				sum += curArr[i] * weights[i];
-			}
-		}
-		return sum;
-	};
-
-	const dfs = (curLv: number, curArr: number[]) => {
-		const activeArr: number[] = [];
-		const inactiveArr: number[] = [];
-		for (let i = 0; i < curArr.length; i++) {
-			if (curArr[i] > 0) {
-				activeArr.push(i);
-			} else {
-				inactiveArr.push(i);
-			}
-		}
-		if (activeArr.length === 4) {
-			const weight4 = activeArr.map(i => weights[i]);
-			const _dfs = dfs4(weight4);
-			_dfs(curLv, getScore(curArr));
-		} else if (activeArr.length < 4) {
-			for (const i of inactiveArr) {
-				for (const p of P_LIST) {
-					const nextArr = [...curArr];
-					nextArr[i] += p;
-					dfs(nextLv(curLv), nextArr);
-				}
-			}
+export function calculateScoreDistribution(level: number, rollTenths: number[], weights: number[]): ScoreDistribution {
+	const upgrades = Math.ceil((20 - level) / 4);
+	const present: number[] = [];
+	const missing: number[] = [];
+	let base = 0;
+	for (let i = 0; i < rollTenths.length; i++) {
+		const weight = weights[i];
+		if (rollTenths[i] > 0) {
+			present.push(weight);
+			base += rollTenths[i] * weight;
 		} else {
-			throw new Error("属性数量超过 4 个，无法计算评分。");
+			missing.push(weight);
 		}
-	};
+	}
 
-	dfs(lv, arr);
-	return results;
+	const maxRollPoints = 10 * Math.max(...weights);
+	if (upgrades === 0 || maxRollPoints === 0) {
+		const score = base * POINT_SCALE;
+		return { p20: score, p50: score, p90: score, basePoints: base, counts: SINGLE_OUTCOME, outcomes: 1 };
+	}
+
+	const initialCount = present.length;
+	const unlocks = Math.min(4 - initialCount, upgrades);
+	const histogram = new Uint32Array(upgrades * maxRollPoints + 1);
+	const branch = new Uint32Array(histogram.length);
+	let outcomes = 0;
+
+	function addBranch() {
+		branch.fill(0);
+		branch[0] = 1;
+		let limit = 0;
+		for (let step = 0; step < upgrades; step++) {
+			const from = step < unlocks ? initialCount + step : 0;
+			const to = step < unlocks ? from + 1 : present.length;
+			// Descending traversal allows nonnegative score increments in place.
+			for (let points = limit; points >= 0; points--) {
+				const count = branch[points];
+				if (count === 0) continue;
+				branch[points] = 0;
+				for (let i = from; i < to; i++) {
+					for (const tier of ROLL_TIERS) branch[points + tier * present[i]] += count;
+				}
+			}
+			limit += maxRollPoints;
+		}
+		for (let points = 0; points <= limit; points++) {
+			histogram[points] += branch[points];
+			outcomes += branch[points];
+		}
+	}
+
+	// Every subset of unlocked substats has equally many orders and the same score distribution.
+	function chooseUnlocked(start: number, remaining: number) {
+		if (remaining === 0) {
+			addBranch();
+			return;
+		}
+		for (let i = start; i <= missing.length - remaining; i++) {
+			present.push(missing[i]);
+			chooseUnlocked(i + 1, remaining - 1);
+			present.pop();
+		}
+	}
+	chooseUnlocked(0, unlocks);
+
+	function percentile(p: number) {
+		const rank = Math.ceil(outcomes * p / 100);
+		let points = 0;
+		let count = histogram[0];
+		while (count < rank) count += histogram[++points];
+		return (base + points) * POINT_SCALE;
+	}
+
+	return {
+		p20: percentile(20), p50: percentile(50), p90: percentile(90),
+		basePoints: base, counts: histogram, outcomes,
+	};
 }
 
-export function calcPDF(data: number[], binSize: number): { labels: string[], PDF: number[], CCDF: number[] } {
-	const max = data.reduce((acc, val) => (val > acc ? val : acc), -Infinity);
-	const min = data.reduce((acc, val) => (val < acc ? val : acc), Infinity);
-	const xs = new Array(Math.ceil((max - min) / binSize) + 1).fill(0).map((_, i) => min + i * binSize);
-	const labels = xs.map((x) => x.toFixed(-Math.log10(binSize)));
-	const binCount = Math.ceil((max - min) / binSize) + 1;
-	const bins = new Array(binCount).fill(0);
-	for (const d of data) {
-		const index = Math.floor((d - min) / binSize);
-		bins[index]++;
+export function scoreProbabilityAtLeast({ basePoints, counts, outcomes }: ScoreDistribution, minimum: number) {
+	let accepted = 0;
+	for (let points = 0; points < counts.length; points++) {
+		if ((basePoints + points) * POINT_SCALE >= minimum) accepted += counts[points];
 	}
-	const acc = [...bins];
-	for (let i = acc.length - 1; i > 0; i--) {
-		acc[i - 1] += acc[i];
-	}
-	const n = data.length;
+	return accepted / outcomes;
+}
 
-	return { labels, PDF: bins.map((v) => v / n), CCDF: acc.map((v) => v / n) };
+export function scoreDistributionToCurve({ basePoints, counts, outcomes }: ScoreDistribution) {
+	let first = 0;
+	let last = counts.length - 1;
+	while (counts[first] === 0) first++;
+	while (counts[last] === 0) last--;
+
+	const bins = Math.floor((last - first) * POINT_SCALE) + 1;
+	const density = new Array<number>(bins).fill(0);
+	for (let points = first; points <= last; points++) {
+		density[Math.floor((points - first) * POINT_SCALE)] += counts[points];
+	}
+
+	const labels = new Array<string>(bins);
+	const cumulative = new Array<number>(bins);
+	const minScore = (basePoints + first) * POINT_SCALE;
+	let remaining = outcomes;
+	for (let i = 0; i < bins; i++) {
+		labels[i] = (minScore + i).toFixed(0);
+		cumulative[i] = remaining / outcomes;
+		remaining -= density[i];
+		density[i] /= outcomes;
+	}
+	return { labels, density, cumulative };
 }

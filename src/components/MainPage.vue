@@ -6,7 +6,7 @@ import {
   CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from "chart.js";
-import { AttrEnum, AttrNameShort, calcPDF, calculateScore, equipmentToString, equipmentToVector } from "../utils/Artifact";
+import { AttrEnum, AttrNameShort, calculateScoreDistribution, equipmentToRollTenths, equipmentToString, scoreDistributionToCurve, scoreProbabilityAtLeast } from "../utils/Artifact";
 import { pairAttribute as matchAttribute, parseEquipment } from "../utils/ArtifactParse";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
@@ -150,9 +150,9 @@ const startAnalysis = async () => {
   show.value.chart = false;
   show.value.chartSkeleton = true;
 
-  const weights = Array.from(weight.value).map((e) => e / 100);
+  const weights = weight.value.slice();
   const totalWeight = weights.reduce((a, b) => a + b, 0);
-  if (totalWeight < 0.1) {
+  if (totalWeight < 10) {
     toast.add({
       color: "warning",
       title: "错误",
@@ -165,20 +165,17 @@ const startAnalysis = async () => {
   try {
     const parsedResult = await processEquipment();
 
-    const resultArr = equipmentToVector(parsedResult);
+    const rolls = equipmentToRollTenths(parsedResult);
     infoRef.value.artifactInfo = equipmentToString(parsedResult);
 
-    const scores = calculateScore(parsedResult.level ?? 0, 20, resultArr, weights).map(x => x * 7.8);
-    const currentScore = infoRef.value.current;
-    const targetScore = infoRef.value.target;
+    const scores = calculateScoreDistribution(parsedResult.level ?? 0, rolls, weights);
+    infoRef.value.currentProbability = scoreProbabilityAtLeast(scores, infoRef.value.current);
+    infoRef.value.targetProbability = scoreProbabilityAtLeast(scores, infoRef.value.target);
 
-    infoRef.value.currentProbability = scores.filter(x => x >= currentScore).length / scores.length;
-    infoRef.value.targetProbability = scores.filter(x => x >= targetScore).length / scores.length;
-
-    const { labels, PDF, CCDF } = calcPDF(scores, 1);
+    const { labels, density, cumulative } = scoreDistributionToCurve(scores);
     chartData.labels = labels;
-    chartData.datasets[0].data = PDF;
-    chartData.datasets[1].data = CCDF;
+    chartData.datasets[0].data = density;
+    chartData.datasets[1].data = cumulative;
 
     show.value.chart = true;
     show.value.chartSkeleton = false;
