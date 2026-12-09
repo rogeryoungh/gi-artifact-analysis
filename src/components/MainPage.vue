@@ -6,9 +6,7 @@ import {
   CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from "chart.js";
-import JsonUploadButton from "./JsonUploadButton.vue";
-import { AttrEnum, AttrName, AttrNameShort, calcPDF, calculateScore, equipmentToString, equipmentToVector, PositionName, type Equipment } from "../utils/Artifact";
-import { convertMonaToEquipment, getSetNameChsDisplay } from "../utils/MonaUtils";
+import { AttrEnum, AttrNameShort, calcPDF, calculateScore, equipmentToString, equipmentToVector } from "../utils/Artifact";
 import { pairAttribute as matchAttribute, parseEquipment } from "../utils/ArtifactParse";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
@@ -16,7 +14,6 @@ Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, 
 const toast = useToast();
 
 const uploadImage = ref<File | null>(null);
-const uploadJson = ref<File | null>(null);
 const ocrService = new OcrService();
 
 const weight = ref([0, 0, 0, 0, 0, 0, 100, 100, 0, 0]);
@@ -28,32 +25,6 @@ const infoRef = ref({
   targetProbability: 0,
   artifactInfo: "",
 });
-
-const filterEquipmentRef = ref({
-  setName: "全部",
-  mainAttr: "全部",
-  position: "全部",
-  minLevel: 0,
-  maxLevel: 19,
-});
-
-const inputMethodOptions = [
-  { label: "截图", value: "image", slot: "image" },
-  { label: "mona.json（实验）", value: "json", slot: "json" },
-];
-const selectInputMethod = ref("image");
-const selectJsonId = ref(1);
-
-const positionOptions = ["全部", ...PositionName];
-const mainAttrOptions = ["全部", ...AttrName];
-const setNameOptions = [
-  { label: "全部", value: "全部" },
-  ...getSetNameChsDisplay().map(({ name, img }) => ({
-    label: name,
-    value: name,
-    avatar: { src: img, alt: "" },
-  })),
-];
 
 const characterPresets = [
   { label: "攻击力模型", value: 1 },
@@ -163,94 +134,16 @@ const entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     }
   });
 
-const monaJson = ref<Equipment[]>([]);
-
-const filterMonaJson = (json: Equipment[]) => {
-  const minLevel = filterEquipmentRef.value.minLevel;
-  const maxLevel = filterEquipmentRef.value.maxLevel;
-  const { setName, mainAttr: mainAttrName, position: positionName } = filterEquipmentRef.value;
-  const position = PositionName.indexOf(positionName);
-  const mainAttr = AttrName.indexOf(mainAttrName);
-  return json.filter((e) => {
-    if (setName !== "" && setName !== "全部" && e.setName !== null && e.setName !== setName) {
-      return false;
-    }
-    if (mainAttr !== -1 && e.mainAttr !== null && e.mainAttr.key !== mainAttr) {
-      return false;
-    }
-    if (position !== -1 && e.position !== null && e.position !== position) {
-      return false;
-    }
-    if (e.level !== null && e.level < minLevel) {
-      return false;
-    }
-    if (e.level !== null && e.level > maxLevel) {
-      return false;
-    }
-    return true;
-  });
-}
-
-const onJsonUpload = async (file: File) => {
-  try {
-    const content = await file.text();
-    const json = JSON.parse(content);
-    const parseArray = (json: any) => {
-      return json.map((e: any) => {
-        return convertMonaToEquipment(e);
-      });
-    };
-    const arr = [].concat(
-      parseArray(json["flower"] ?? []),
-      parseArray(json["feather"] ?? []),
-      parseArray(json["sand"] ?? []),
-      parseArray(json["cup"] ?? []),
-      parseArray(json["head"] ?? []),
-    );
-    monaJson.value = filterMonaJson(arr);
-    selectJsonId.value = 1;
-    toast.add({
-      color: "success",
-      title: "提示",
-      description: "JSON 文件解析成功，包含 " + arr.length + " 个圣遗物，过滤得到 " + monaJson.value.length + " 个",
-      duration: 3000,
-    });
-
-    await startAnalysis();
-  } catch (error) {
-    toast.add({
-      color: "error",
-      title: "错误",
-      description: "JSON 文件解析失败，" + error,
-      duration: 3000,
-    });
-  }
-}
-
-const onJsonSelected = (file: File) => {
-  uploadJson.value = file;
-  void onJsonUpload(file);
-}
-
 const processEquipment = async () => {
-  if (selectInputMethod.value === "json") {
-    if (monaJson.value.length === 0) {
-      throw new Error("JSON 长度为 0，请检查过滤条件或者文件");
-    }
-    const current = monaJson.value[selectJsonId.value - 1];
-    console.log("当前装备", current);
-    return current;
-  } else {
-    if (!uploadImage.value) {
-      throw new Error("请先上传图片或截图");
-    }
-    const res = await ocrService.detectAndRecognize(uploadImage.value);
-    console.log("OCR 结果", res);
-    const pairedResult = matchAttribute(res);
-    const parsedResult = parseEquipment(pairedResult);
-    console.log("配对结果", parsedResult);
-    return parsedResult;
+  if (!uploadImage.value) {
+    throw new Error("请先上传图片或截图");
   }
+  const res = await ocrService.detectAndRecognize(uploadImage.value);
+  console.log("OCR 结果", res);
+  const pairedResult = matchAttribute(res);
+  const parsedResult = parseEquipment(pairedResult);
+  console.log("配对结果", parsedResult);
+  return parsedResult;
 }
 
 const startAnalysis = async () => {
@@ -325,20 +218,6 @@ onMounted(() => {
     });
   }, 300);
 });
-
-const prevOnClick = () => {
-  if (selectJsonId.value > 1) {
-    selectJsonId.value--;
-    startAnalysis();
-  }
-}
-
-const nextOnClick = () => {
-  if (selectJsonId.value < monaJson.value.length) {
-    selectJsonId.value++;
-    startAnalysis();
-  }
-}
 </script>
 
 <template>
@@ -357,46 +236,7 @@ const nextOnClick = () => {
           <template #header>
             <h2 class="font-semibold">输入</h2>
           </template>
-          <UTabs v-model="selectInputMethod" :items="inputMethodOptions" :ui="{ list: 'self-center' }">
-            <template #image>
-              <ImageUploaderButton class="h-80" @update="(file) => uploadImage = file" />
-            </template>
-            <template #json>
-              <div class="flex flex-wrap items-center justify-center gap-3">
-                <JsonUploadButton @update="onJsonSelected" />
-                <div>总计 {{ selectJsonId }} / {{ monaJson.length }}</div>
-                <UButton variant="ghost" :disabled="selectJsonId <= 1" @click="prevOnClick">上一个</UButton>
-                <UButton variant="ghost" :disabled="selectJsonId >= monaJson.length" @click="nextOnClick">下一个</UButton>
-              </div>
-            </template>
-          </UTabs>
-        </UCard>
-        <UCard v-if="selectInputMethod === 'json'" class="mt-4">
-          <template #header>
-            <h2 class="font-semibold">过滤</h2>
-          </template>
-          <div class="grid grid-cols-2 gap-4">
-            <UFormField label="套装">
-              <USelect v-model="filterEquipmentRef.setName" :items="setNameOptions" class="w-full" />
-            </UFormField>
-            <UFormField label="主词条">
-              <USelect v-model="filterEquipmentRef.mainAttr" :items="mainAttrOptions" class="w-full" />
-            </UFormField>
-          </div>
-          <div class="mt-4 grid grid-cols-2 items-end gap-4 sm:grid-cols-4">
-            <UFormField label="部位">
-              <USelect v-model="filterEquipmentRef.position" :items="positionOptions" class="w-full" />
-            </UFormField>
-            <UFormField label="最低等级">
-              <UInputNumber v-model="filterEquipmentRef.minLevel" :increment="false" :decrement="false" class="w-full" />
-            </UFormField>
-            <UFormField label="最高等级">
-              <UInputNumber v-model="filterEquipmentRef.maxLevel" :increment="false" :decrement="false" class="w-full" />
-            </UFormField>
-            <UButton class="justify-center" :disabled="!uploadJson" @click="uploadJson && onJsonUpload(uploadJson)">
-              过滤
-            </UButton>
-          </div>
+          <ImageUploaderButton class="h-80" @update="(file) => uploadImage = file" />
         </UCard>
       </div>
       <UCard class="min-w-0 flex-3">
