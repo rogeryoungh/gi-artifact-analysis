@@ -2,29 +2,22 @@
   <div>
     <input ref="fileInput" type="file" accept="image/*" class="hidden" @change="onFileChange" />
 
-    <div v-if="imageUrl" class="flex items-center justify-center w-full h-full bg-stone-200 hover:bg-stone-300"
-      @click="triggerUpload">
-      <img  :src="imageUrl" class="max-w-full max-h-full object-contain" @click="resetImage"></img>
-
-    </div>
-
-    <Button v-else class="w-full h-full" severity="secondary" @click="triggerUpload">
-      粘贴或点击上传
-    </Button>
+    <UButton color="neutral" variant="soft" class="h-full w-full justify-center overflow-hidden"
+      :aria-label="imageUrl ? '更换截图' : undefined" @click="triggerUpload">
+      <img v-if="imageUrl" :src="imageUrl" alt="待分析的圣遗物截图" class="max-h-full max-w-full object-contain">
+      <template v-else>粘贴或点击上传</template>
+    </UButton>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 
-// Emit events to parent
 const emit = defineEmits<{
   (e: 'update', file: File): void
-  (e: 'reset'): void
 }>()
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const file = ref<File | null>(null)
 const imageUrl = ref<string | null>(null)
 
 // Trigger file picker
@@ -37,23 +30,15 @@ function onFileChange(e: Event) {
   const target = e.target as HTMLInputElement
   if (target.files && target.files[0]) {
     setImage(target.files[0])
+    target.value = ""
   }
 }
 
 // Set image and notify parent
 function setImage(selected: File) {
-  file.value = selected
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
   imageUrl.value = URL.createObjectURL(selected)
   emit('update', selected)
-}
-
-// Reset image and notify parent
-function resetImage() {
-  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
-  file.value = null
-  imageUrl.value = null
-  emit('reset')
 }
 
 // Paste handler: look for image in clipboard
@@ -81,7 +66,3 @@ onUnmounted(() => {
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
 })
 </script>
-
-<style scoped>
-/* Tailwind CSS utility classes handle styling */
-</style>

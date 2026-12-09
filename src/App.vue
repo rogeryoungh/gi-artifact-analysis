@@ -3,5 +3,7 @@ import MainPage from './components/MainPage.vue';
 </script>
 
 <template>
-  <MainPage />
+  <UApp>
+    <MainPage />
+  </UApp>
 </template>

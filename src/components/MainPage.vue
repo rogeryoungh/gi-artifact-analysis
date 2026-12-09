@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, onMounted, watch } from "vue";
 import ImageUploaderButton from "./ImageUploaderButton.vue";
 import { OcrService } from "../services/OcrService";
-import type { ChartData } from "chart.js";
-import { useToast } from "primevue";
+import {
+  CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
+  type ChartData, type ChartOptions,
+} from "chart.js";
 import JsonUploadButton from "./JsonUploadButton.vue";
 import { AttrEnum, AttrName, AttrNameShort, calcPDF, calculateScore, equipmentToString, equipmentToVector, PositionName, type Equipment } from "../utils/Artifact";
 import { convertMonaToEquipment, getSetNameChsDisplay } from "../utils/MonaUtils";
 import { pairAttribute as matchAttribute, parseEquipment } from "../utils/ArtifactParse";
+
+Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
 
 const toast = useToast();
 
@@ -26,50 +30,44 @@ const infoRef = ref({
 });
 
 const filterEquipmentRef = ref({
-  setName: { name: "全部", img: "" },
-  mainAttr: { name: "全部" },
-  position: { name: "全部" },
+  setName: "全部",
+  mainAttr: "全部",
+  position: "全部",
   minLevel: 0,
   maxLevel: 19,
 });
 
 const inputMethodOptions = [
-  '截图',
-  'mona.json（实验）'
-]
-
-const positionOptions = ["全部"].concat(PositionName).map((e) => {
-  return {
-    name: e,
-  };
-});
-
-const mainAttrOptions = ["全部"].concat(AttrName).map((e) => {
-  return {
-    name: e,
-  };
-});
-
-const setNameOptions = [{ name: "全部", img: ""}].concat(getSetNameChsDisplay());
-
-const selectInputMethod = ref('截图');
-
+  { label: "截图", value: "image", slot: "image" },
+  { label: "mona.json（实验）", value: "json", slot: "json" },
+];
+const selectInputMethod = ref("image");
 const selectJsonId = ref(1);
 
-const charactors = [
-  { name: "攻击力模型", value: 1 },
-  { name: "刻晴", value: 2 },
-  { name: "那维莱特", value: 3 },
+const positionOptions = ["全部", ...PositionName];
+const mainAttrOptions = ["全部", ...AttrName];
+const setNameOptions = [
+  { label: "全部", value: "全部" },
+  ...getSetNameChsDisplay().map(({ name, img }) => ({
+    label: name,
+    value: name,
+    avatar: { src: img, alt: "" },
+  })),
+];
+
+const characterPresets = [
+  { label: "攻击力模型", value: 1 },
+  { label: "刻晴", value: 2 },
+  { label: "那维莱特", value: 3 },
 ];
 
 const show = ref({
   chart: false,
   chartSkeleton: false,
-  prevDisable: true,
-  nextDisable: true,
 });
 
-const chartData = ref<ChartData>({
+const chartCanvas = ref<HTMLCanvasElement | null>(null);
+const chartData: ChartData<"line"> = {
   labels: [],
   datasets: [
     {
@@ -91,9 +89,9 @@ const chartData = ref<ChartData>({
       tension: 0.4
     },
   ],
-});
+};
 
-const chartOptions = {
+const chartOptions: ChartOptions<"line"> = {
   responsive: true,
   plugins: {
     legend: {
@@ -128,10 +126,15 @@ const chartOptions = {
   },
 };
 
-const onSelectPresetCharactor = (event: { value: any; }) => {
-  console.log(event.value);
+watch(chartCanvas, (canvas, _, onCleanup) => {
+  if (!canvas) return;
+  const chart = new Chart(canvas, { type: "line", data: chartData, options: chartOptions });
+  onCleanup(() => chart.destroy());
+});
+
+const onSelectCharacterPreset = (preset: number) => {
   weight.value.fill(0);
-  switch (event.value.value) {
+  switch (preset) {
     case 1:
       weight.value[AttrEnum.ATK_PERCENT] = 100;
       weight.value[AttrEnum.CRIT_RATE] = 100;
@@ -165,9 +168,9 @@ const monaJson = ref<Equipment[]>([]);
 const filterMonaJson = (json: Equipment[]) => {
   const minLevel = filterEquipmentRef.value.minLevel;
   const maxLevel = filterEquipmentRef.value.maxLevel;
-  const setName = filterEquipmentRef.value.setName.name;
-  const position = PositionName.indexOf(filterEquipmentRef.value.position.name);
-  const mainAttr = AttrName.indexOf(filterEquipmentRef.value.mainAttr.name);
+  const { setName, mainAttr: mainAttrName, position: positionName } = filterEquipmentRef.value;
+  const position = PositionName.indexOf(positionName);
+  const mainAttr = AttrName.indexOf(mainAttrName);
   return json.filter((e) => {
     if (setName !== "" && setName !== "全部" && e.setName !== null && e.setName !== setName) {
       return false;
@@ -188,8 +191,7 @@ const filterMonaJson = (json: Equipment[]) => {
   });
 }
 
-const onJsonUpload = async () => {
-  const file = uploadJson.value!;
+const onJsonUpload = async (file: File) => {
   try {
     const content = await file.text();
     const json = JSON.parse(content);
@@ -206,30 +208,32 @@ const onJsonUpload = async () => {
       parseArray(json["head"] ?? []),
     );
     monaJson.value = filterMonaJson(arr);
+    selectJsonId.value = 1;
     toast.add({
-      severity: "success",
-      summary: "提示",
-      detail: "JSON 文件解析成功，包含 " + arr.length + " 个圣遗物，过滤得到 " + monaJson.value.length + " 个",
-      life: 3000,
+      color: "success",
+      title: "提示",
+      description: "JSON 文件解析成功，包含 " + arr.length + " 个圣遗物，过滤得到 " + monaJson.value.length + " 个",
+      duration: 3000,
     });
 
     await startAnalysis();
   } catch (error) {
     toast.add({
-      severity: "error",
-      summary: "错误",
-      detail: "JSON 文件解析失败，" + error,
-      life: 3000,
+      color: "error",
+      title: "错误",
+      description: "JSON 文件解析失败，" + error,
+      duration: 3000,
     });
-  } finally {
-    selectJsonId.value = 1;
-    show.value.prevDisable = monaJson.value.length >= 1
-    show.value.nextDisable = monaJson.value.length <= 1;
   }
 }
 
+const onJsonSelected = (file: File) => {
+  uploadJson.value = file;
+  void onJsonUpload(file);
+}
+
 const processEquipment = async () => {
-  if (selectInputMethod.value === 'mona.json（实验）') {
+  if (selectInputMethod.value === "json") {
     if (monaJson.value.length === 0) {
       throw new Error("JSON 长度为 0，请检查过滤条件或者文件");
     }
@@ -257,10 +261,10 @@ const startAnalysis = async () => {
   const totalWeight = weights.reduce((a, b) => a + b, 0);
   if (totalWeight < 0.1) {
     toast.add({
-      severity: "warn",
-      summary: "错误",
-      detail: "您的权重似乎设置的非常小，建议再检查一下",
-      life: 3000,
+      color: "warning",
+      title: "错误",
+      description: "您的权重似乎设置的非常小，建议再检查一下",
+      duration: 3000,
     });
   }
   console.log("开始分析", weights);
@@ -279,25 +283,25 @@ const startAnalysis = async () => {
     infoRef.value.targetProbability = scores.filter(x => x >= targetScore).length / scores.length;
 
     const { labels, PDF, CCDF } = calcPDF(scores, 1);
-    chartData.value.labels = labels;
-    chartData.value.datasets[0].data = PDF;
-    chartData.value.datasets[1].data = CCDF;
+    chartData.labels = labels;
+    chartData.datasets[0].data = PDF;
+    chartData.datasets[1].data = CCDF;
 
     show.value.chart = true;
     show.value.chartSkeleton = false;
 
     toast.add({
-      severity: "success",
-      summary: "提示",
-      detail: "分析完成，图表已更新",
-      life: 3000,
+      color: "success",
+      title: "提示",
+      description: "分析完成，图表已更新",
+      duration: 3000,
     });
   } catch (error) {
     toast.add({
-      severity: "error",
-      summary: "错误",
-      detail: "识别失败，" + error,
-      life: 3000,
+      color: "error",
+      title: "错误",
+      description: "识别失败，" + error,
+      duration: 3000,
     });
     show.value.chart = false;
     show.value.chartSkeleton = false;
@@ -307,17 +311,17 @@ const startAnalysis = async () => {
 onMounted(() => {
   setTimeout(async () => {
     toast.add({
-      severity: "info",
-      summary: "提示",
-      detail: "正在下载 OCR 引擎和模型，预计 20 MB，首次下载可能需要一些时间，请耐心等待",
-      life: 3000,
+      color: "info",
+      title: "提示",
+      description: "正在下载 OCR 引擎和模型，预计 20 MB，首次下载可能需要一些时间，请耐心等待",
+      duration: 3000,
     });
     await ocrService.init();
     toast.add({
-      severity: "success",
-      summary: "提示",
-      detail: "OCR 引擎初始化完成，请直接粘贴或上传，包含副词条和等级信息圣遗物图片",
-      life: 6000,
+      color: "success",
+      title: "提示",
+      description: "OCR 引擎初始化完成，请直接粘贴或上传，包含副词条和等级信息圣遗物图片",
+      duration: 6000,
     });
   }, 300);
 });
@@ -325,8 +329,6 @@ onMounted(() => {
 const prevOnClick = () => {
   if (selectJsonId.value > 1) {
     selectJsonId.value--;
-    show.value.prevDisable = selectJsonId.value === 1;
-    show.value.nextDisable = false;
     startAnalysis();
   }
 }
@@ -334,8 +336,6 @@ const prevOnClick = () => {
 const nextOnClick = () => {
   if (selectJsonId.value < monaJson.value.length) {
     selectJsonId.value++;
-    show.value.nextDisable = selectJsonId.value === monaJson.value.length;
-    show.value.prevDisable = false;
     startAnalysis();
   }
 }
@@ -345,127 +345,107 @@ const nextOnClick = () => {
   <header class="shadow-md">
     <div class="container mx-auto py-2 px-4 lg:px-20 flex items-center justify-between">
       <div class="text-xl font-bold">圣遗物分析仪</div>
-      <div class="flex items-center space-x-4">
-        <Button variant="text" as="a" label="External" href="https://github.com/rogeryoungh/gi-artifact-analysis"
-          target="_blank"> GitHub </Button>
-      </div>
+      <UButton variant="ghost" to="https://github.com/rogeryoungh/gi-artifact-analysis" target="_blank">
+        GitHub
+      </UButton>
     </div>
   </header>
   <main class="container mx-auto px-4 lg:px-20 my-10">
-    <Toast />
     <div class="flex flex-col lg:flex-row gap-4">
-      <div class="flex-3">
-        <Panel header="输入">
-          <div class="flex justify-center mb-4">
-            <SelectButton v-model="selectInputMethod" :options="inputMethodOptions" :allow-empty="false" />
+      <div class="min-w-0 flex-3">
+        <UCard>
+          <template #header>
+            <h2 class="font-semibold">输入</h2>
+          </template>
+          <UTabs v-model="selectInputMethod" :items="inputMethodOptions" :ui="{ list: 'self-center' }">
+            <template #image>
+              <ImageUploaderButton class="h-80" @update="(file) => uploadImage = file" />
+            </template>
+            <template #json>
+              <div class="flex flex-wrap items-center justify-center gap-3">
+                <JsonUploadButton @update="onJsonSelected" />
+                <div>总计 {{ selectJsonId }} / {{ monaJson.length }}</div>
+                <UButton variant="ghost" :disabled="selectJsonId <= 1" @click="prevOnClick">上一个</UButton>
+                <UButton variant="ghost" :disabled="selectJsonId >= monaJson.length" @click="nextOnClick">下一个</UButton>
+              </div>
+            </template>
+          </UTabs>
+        </UCard>
+        <UCard v-if="selectInputMethod === 'json'" class="mt-4">
+          <template #header>
+            <h2 class="font-semibold">过滤</h2>
+          </template>
+          <div class="grid grid-cols-2 gap-4">
+            <UFormField label="套装">
+              <USelect v-model="filterEquipmentRef.setName" :items="setNameOptions" class="w-full" />
+            </UFormField>
+            <UFormField label="主词条">
+              <USelect v-model="filterEquipmentRef.mainAttr" :items="mainAttrOptions" class="w-full" />
+            </UFormField>
           </div>
-          <div v-if="selectInputMethod === '截图'" class="flex items-center justify-center h-80">
-            <ImageUploaderButton class="w-full h-full" @update="(t) => uploadImage = t"></ImageUploaderButton>
-          </div>
-          <div v-if="selectInputMethod === 'mona.json（实验）'">
-            <div class="w-full flex  gap-4 items-center justify-center">
-              <JsonUploadButton @update="(t) => { uploadJson = t; onJsonUpload() }" />
-              <div>总计 {{ selectJsonId }} / {{ monaJson.length }} </div>
-              <Button variant="text" :disabled="show.prevDisable" @click="prevOnClick">上一个</Button>
-              <Button variant="text" :disabled="show.nextDisable" @click="nextOnClick">下一个</Button>
-            </div>
-          </div>
-        </Panel>
-        <Panel header="过滤" v-if="selectInputMethod === 'mona.json（实验）'" class="mt-4">
-          <div class="mt-2 flex flex-row gap-4 items-center">
-            <FloatLabel class="flex-3">
-              <Select optionLabel="name" class="w-full" :options="setNameOptions" v-model="filterEquipmentRef.setName">
-                <template #value="slotProps">
-                  <div v-if="slotProps.value" class="flex items-center">
-                    <img :src="slotProps.value.img" class="mr-2 flag w-6" />
-                    <div>{{ slotProps.value.name }}</div>
-                  </div>
-                  <div v-else class="flex items-center">
-                    <img class="mr-2 flag w-6" />
-                    <div>全部</div>
-                  </div>
-                </template>
-                <template #option="slotProps">
-                  <div class="flex items-center">
-                    <img :src="slotProps.option.img" class="mr-2 flag w-8" />
-                    <div>{{ slotProps.option.name }}</div>
-                  </div>
-                </template>
-              </Select>
-
-              <label for="over_label">套装</label>
-            </FloatLabel>
-            <FloatLabel class="flex-2">
-              <Select optionLabel="name" class="w-full" :options="mainAttrOptions"
-                v-model="filterEquipmentRef.mainAttr" />
-              <label for="over_label">主词条</label>
-            </FloatLabel>
-          </div>
-          <div class="flex flex-row gap-4 mt-8 items-center">
-            <FloatLabel class="flex-1">
-              <Select optionLabel="name" class="w-full" :options="positionOptions"
-                v-model="filterEquipmentRef.position" />
-              <label for="over_label">部位</label>
-            </FloatLabel>
-            <FloatLabel class="flex-1">
-              <InputNumber inputId="over_label" input-class="w-full" v-model="filterEquipmentRef.minLevel" />
-              <label for="over_label">最低等级</label>
-            </FloatLabel>
-            <FloatLabel class="flex-1">
-              <InputNumber inputId="over_label" input-class="w-full" v-model="filterEquipmentRef.maxLevel" />
-              <label for="over_label">最高等级</label>
-            </FloatLabel>
-            <Button class="flex-[0.8]" @click="onJsonUpload">
+          <div class="mt-4 grid grid-cols-2 items-end gap-4 sm:grid-cols-4">
+            <UFormField label="部位">
+              <USelect v-model="filterEquipmentRef.position" :items="positionOptions" class="w-full" />
+            </UFormField>
+            <UFormField label="最低等级">
+              <UInputNumber v-model="filterEquipmentRef.minLevel" :increment="false" :decrement="false" class="w-full" />
+            </UFormField>
+            <UFormField label="最高等级">
+              <UInputNumber v-model="filterEquipmentRef.maxLevel" :increment="false" :decrement="false" class="w-full" />
+            </UFormField>
+            <UButton class="justify-center" :disabled="!uploadJson" @click="uploadJson && onJsonUpload(uploadJson)">
               过滤
-            </Button>
+            </UButton>
           </div>
-        </Panel>
+        </UCard>
       </div>
-      <Panel header="参数" class="flex-3">
-        <div class="mt-4 grid grid-cols-2 gap-x-8 gap-y-4">
-          <div v-for="item in entries" :key="item.key" class="flex items-center space-x-4">
-            <label for="param1" class="text-gray-700 w-12"> {{ item.label }}</label>
-            <Slider class="flex-1" v-model="weight[item.key]" />
-            <label>{{ (weight[item.key] / 100).toFixed(2) }}</label>
+      <UCard class="min-w-0 flex-3">
+        <template #header>
+          <h2 class="font-semibold">参数</h2>
+        </template>
+        <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+          <div v-for="item in entries" :key="item.key" class="flex items-center gap-4">
+            <span class="w-12">{{ item.label }}</span>
+            <USlider v-model="weight[item.key]" :aria-label="item.label" class="min-w-0 flex-1" />
+            <span class="tabular-nums">{{ (weight[item.key] / 100).toFixed(2) }}</span>
           </div>
         </div>
-        <div class="flex flex-row gap-4 mt-8">
-          <FloatLabel class="flex-1">
-            <Select editable :options="charactors" @change="onSelectPresetCharactor" optionLabel="name" cass="w-full" />
-            <label for="over_label">预设角色</label>
-          </FloatLabel>
-
-          <FloatLabel class="flex-1">
-            <InputNumber inputId="over_label" v-model="infoRef.current" input-class="w-full" />
-            <label for="over_label">当前分数</label>
-          </FloatLabel>
-          <FloatLabel class="flex-1">
-            <InputNumber inputId="over_label" v-model="infoRef.target" input-class="w-full" />
-            <label for="over_label">毕业分数</label>
-          </FloatLabel>
+        <div class="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <UFormField label="预设角色" class="col-span-2 sm:col-span-1">
+            <USelect :items="characterPresets" placeholder="请选择" class="w-full" @update:model-value="onSelectCharacterPreset" />
+          </UFormField>
+          <UFormField label="当前分数">
+            <UInputNumber v-model="infoRef.current" :increment="false" :decrement="false" class="w-full" />
+          </UFormField>
+          <UFormField label="毕业分数">
+            <UInputNumber v-model="infoRef.target" :increment="false" :decrement="false" class="w-full" />
+          </UFormField>
         </div>
-        <Button class="w-full mt-6" @click="startAnalysis">开始分析</Button>
-      </Panel>
+        <UButton class="mt-6 w-full justify-center" @click="startAnalysis">开始分析</UButton>
+      </UCard>
 
     </div>
 
-    <Panel header="结果" class="mt-4 min-h-30">
+    <UCard class="mt-4 min-h-30">
+      <template #header>
+        <h2 class="font-semibold">结果</h2>
+      </template>
       <p class="py-2">让我们看看是哪个旅行者，又出了极品圣遗物呢 ✨</p>
       <div v-if="show.chart">
         <p class="py-2">识别结果：{{ infoRef.artifactInfo }}。</p>
         <p class="py-2">超过当前分数的概率：{{ (infoRef.currentProbability * 100).toFixed(2) }}%，达到毕业分数的概率：{{
           (infoRef.targetProbability * 100).toFixed(2) }}%。</p>
       </div>
-      <Chart v-if="show.chart" type="line" :data="chartData" :options="chartOptions" />
-      <Skeleton v-if="show.chartSkeleton" class="h-80" />
-    </Panel>
+      <div v-if="show.chart">
+        <canvas ref="chartCanvas" role="img" aria-label="圣遗物分数的概率密度和累计概率"></canvas>
+      </div>
+      <USkeleton v-if="show.chartSkeleton" class="h-80" />
+    </UCard>
 
   </main>
   <footer class="mt-8">
-    <div class="container mx-auto px-4 py-4 text-center text-sm text-gray-500">
+    <div class="container mx-auto px-4 py-4 text-center text-sm text-muted">
       © 2025 rogeryoungh
     </div>
   </footer>
 </template>
-
-<style scoped></style>
