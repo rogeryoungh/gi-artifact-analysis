@@ -13,6 +13,8 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 
+const props = defineProps<{ active: boolean }>()
+
 const emit = defineEmits<{
   (e: 'update', file: File): void
 }>()
@@ -43,6 +45,7 @@ function setImage(selected: File) {
 
 // Paste handler: look for image in clipboard
 function onPaste(event: ClipboardEvent) {
+  if (!props.active) return
   const items = event.clipboardData?.items
   if (!items) return
   for (let i = 0; i < items.length; i++) {

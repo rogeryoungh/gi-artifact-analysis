@@ -234,14 +234,6 @@ export function calculateScoreDistribution(level: number, rollTenths: number[], 
 	};
 }
 
-export function scoreProbabilityAtLeast({ basePoints, counts, outcomes }: ScoreDistribution, minimum: number) {
-	let accepted = 0;
-	for (let points = 0; points < counts.length; points++) {
-		if ((basePoints + points) * POINT_SCALE >= minimum) accepted += counts[points];
-	}
-	return accepted / outcomes;
-}
-
 export function scoreDistributionToCurve({ basePoints, counts, outcomes }: ScoreDistribution) {
 	let first = 0;
 	let last = counts.length - 1;

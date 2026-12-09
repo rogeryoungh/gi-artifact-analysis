@@ -1,42 +1,43 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import CharacterPresetsPage from "./CharacterPresetsPage.vue";
 import ImageUploaderButton from "./ImageUploaderButton.vue";
 import { OcrService } from "../services/OcrService";
 import {
   CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from "chart.js";
-import { AttrEnum, AttrNameShort, calculateScoreDistribution, equipmentToRollTenths, equipmentToString, scoreDistributionToCurve, scoreProbabilityAtLeast } from "../utils/Artifact";
+import { calculateScoreDistribution, equipmentToRollTenths, equipmentToString, scoreDistributionToCurve } from "../utils/Artifact";
 import { pairAttribute as matchAttribute, parseEquipment } from "../utils/ArtifactParse";
+import { loadCharacterPresets } from "../utils/CharacterPresets";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
 
 const toast = useToast();
 
-const uploadImage = ref<File | null>(null);
 const ocrService = new OcrService();
 
-const weight = ref([0, 0, 0, 0, 0, 0, 100, 100, 0, 0]);
+const presets = shallowRef(loadCharacterPresets());
+const showPresets = ref(location.hash === "#presets");
+const updatePage = () => { showPresets.value = location.hash === "#presets"; };
+onMounted(() => window.addEventListener("hashchange", updatePage));
+onUnmounted(() => window.removeEventListener("hashchange", updatePage));
 
-const infoRef = ref({
-  current: 25,
-  target: 45,
-  currentProbability: 0,
-  targetProbability: 0,
-  artifactInfo: "",
+let modelReady: Promise<void> | undefined;
+let pendingImage: File | undefined;
+const analyzing = ref(false);
+const result = shallowRef<{ level: number; rolls: number[]; details: string } | null>(null);
+const chartPresetId = ref<number | null>(null);
+const rows = computed(() => {
+  const artifact = result.value;
+  if (!artifact) return presets.value.map(({ id, name }) => ({ id, name, score: null }));
+  return presets.value.map(({ id, name, weights }) => ({
+    id, name, score: calculateScoreDistribution(artifact.level, artifact.rolls, weights),
+  })).sort((a, b) => b.score.p50 - a.score.p50);
 });
+const chartRow = computed(() => rows.value.find(row => row.id === chartPresetId.value));
 
-const characterPresets = [
-  { label: "攻击力模型", value: 1 },
-  { label: "刻晴", value: 2 },
-  { label: "那维莱特", value: 3 },
-];
-
-const show = ref({
-  chart: false,
-  chartSkeleton: false,
-});
-
+const chartPanel = ref<HTMLDivElement | null>(null);
 const chartCanvas = ref<HTMLCanvasElement | null>(null);
 const chartData: ChartData<"line"> = {
   labels: [],
@@ -64,6 +65,8 @@ const chartData: ChartData<"line"> = {
 
 const chartOptions: ChartOptions<"line"> = {
   responsive: true,
+  maintainAspectRatio: false,
+  animation: false,
   plugins: {
     legend: {
       display: true,
@@ -97,48 +100,36 @@ const chartOptions: ChartOptions<"line"> = {
   },
 };
 
+let chart: Chart<"line"> | undefined;
 watch(chartCanvas, (canvas, _, onCleanup) => {
   if (!canvas) return;
-  const chart = new Chart(canvas, { type: "line", data: chartData, options: chartOptions });
-  onCleanup(() => chart.destroy());
+  chart = new Chart<"line">(canvas, { type: "line", data: chartData, options: chartOptions });
+  onCleanup(() => {
+    chart?.destroy();
+    chart = undefined;
+  });
 });
 
-const onSelectCharacterPreset = (preset: number) => {
-  weight.value.fill(0);
-  switch (preset) {
-    case 1:
-      weight.value[AttrEnum.ATK_PERCENT] = 100;
-      weight.value[AttrEnum.CRIT_RATE] = 100;
-      weight.value[AttrEnum.CRIT_DMG] = 100;
-      break;
-    case 2:
-      weight.value[AttrEnum.ATK_PERCENT] = 75;
-      weight.value[AttrEnum.CRIT_RATE] = 100;
-      weight.value[AttrEnum.CRIT_DMG] = 100;
-      weight.value[AttrEnum.ELEMENTAL_MASTERY] = 75;
-      break;
-    case 3:
-      weight.value[AttrEnum.HP_PERCENT] = 100;
-      weight.value[AttrEnum.CRIT_RATE] = 100;
-      weight.value[AttrEnum.CRIT_DMG] = 100;
-      weight.value[AttrEnum.ENERGY_RECHARGE] = 15;
-      break;
+watch(chartRow, row => {
+  if (!row?.score) {
+    chartPresetId.value = null;
+    return;
   }
+  const { labels, density, cumulative } = scoreDistributionToCurve(row.score);
+  chartData.labels = labels;
+  chartData.datasets[0].data = density;
+  chartData.datasets[1].data = cumulative;
+  chart?.update();
+});
+
+async function showChart(id: number) {
+  chartPresetId.value = id;
+  await nextTick();
+  chartPanel.value?.scrollIntoView({ block: "nearest" });
 }
 
-const entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-  .map((e) => {
-    return {
-      key: e,
-      label: AttrNameShort[e],
-    }
-  });
-
-const processEquipment = async () => {
-  if (!uploadImage.value) {
-    throw new Error("请先上传图片或截图");
-  }
-  const res = await ocrService.detectAndRecognize(uploadImage.value);
+const processEquipment = async (file: File) => {
+  const res = await ocrService.detectAndRecognize(file);
   console.log("OCR 结果", res);
   const pairedResult = matchAttribute(res);
   const parsedResult = parseEquipment(pairedResult);
@@ -146,137 +137,116 @@ const processEquipment = async () => {
   return parsedResult;
 }
 
-const startAnalysis = async () => {
-  show.value.chart = false;
-  show.value.chartSkeleton = true;
+async function selectImage(file: File) {
+  pendingImage = file;
+  result.value = null;
+  chartPresetId.value = null;
+  if (analyzing.value) return;
 
-  const weights = weight.value.slice();
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  if (totalWeight < 10) {
-    toast.add({
-      color: "warning",
-      title: "错误",
-      description: "您的权重似乎设置的非常小，建议再检查一下",
-      duration: 3000,
-    });
+  analyzing.value = true;
+  while (pendingImage) {
+    const image = pendingImage;
+    pendingImage = undefined;
+    try {
+      await (modelReady ??= ocrService.init());
+      if (pendingImage) continue;
+      const parsed = await processEquipment(image);
+      if (pendingImage) continue;
+
+      const level = parsed.level;
+      if (level === null || !Number.isInteger(level) || level < 0 || level > 20) {
+        throw new Error("未能读取强化等级，请将 +等级 和副词条一起截入图片");
+      }
+      result.value = { level, rolls: equipmentToRollTenths(parsed), details: equipmentToString(parsed) };
+    } catch (error) {
+      if (!pendingImage) {
+        toast.add({ color: "error", title: "识别失败", description: (error as Error).message });
+      }
+    }
   }
-  console.log("开始分析", weights);
-
-  try {
-    const parsedResult = await processEquipment();
-
-    const rolls = equipmentToRollTenths(parsedResult);
-    infoRef.value.artifactInfo = equipmentToString(parsedResult);
-
-    const scores = calculateScoreDistribution(parsedResult.level ?? 0, rolls, weights);
-    infoRef.value.currentProbability = scoreProbabilityAtLeast(scores, infoRef.value.current);
-    infoRef.value.targetProbability = scoreProbabilityAtLeast(scores, infoRef.value.target);
-
-    const { labels, density, cumulative } = scoreDistributionToCurve(scores);
-    chartData.labels = labels;
-    chartData.datasets[0].data = density;
-    chartData.datasets[1].data = cumulative;
-
-    show.value.chart = true;
-    show.value.chartSkeleton = false;
-
-    toast.add({
-      color: "success",
-      title: "提示",
-      description: "分析完成，图表已更新",
-      duration: 3000,
-    });
-  } catch (error) {
-    toast.add({
-      color: "error",
-      title: "错误",
-      description: "识别失败，" + error,
-      duration: 3000,
-    });
-    show.value.chart = false;
-    show.value.chartSkeleton = false;
-  }
+  analyzing.value = false;
 }
-
-onMounted(() => {
-  setTimeout(async () => {
-    toast.add({
-      color: "info",
-      title: "提示",
-      description: "正在下载 OCR 引擎和模型，预计 20 MB，首次下载可能需要一些时间，请耐心等待",
-      duration: 3000,
-    });
-    await ocrService.init();
-    toast.add({
-      color: "success",
-      title: "提示",
-      description: "OCR 引擎初始化完成，请直接粘贴或上传，包含副词条和等级信息圣遗物图片",
-      duration: 6000,
-    });
-  }, 300);
-});
 </script>
 
 <template>
   <header class="shadow-md">
     <div class="container mx-auto py-2 px-4 lg:px-20 flex items-center justify-between">
       <div class="text-xl font-bold">圣遗物分析仪</div>
+      <nav aria-label="主导航" class="ml-6 mr-auto flex gap-2">
+        <UButton to="#analysis" :variant="showPresets ? 'ghost' : 'soft'" :aria-current="!showPresets ? 'page' : undefined">
+          截图分析
+        </UButton>
+        <UButton to="#presets" :variant="showPresets ? 'soft' : 'ghost'" :aria-current="showPresets ? 'page' : undefined">
+          角色预设
+        </UButton>
+      </nav>
       <UButton variant="ghost" to="https://github.com/rogeryoungh/gi-artifact-analysis" target="_blank">
         GitHub
       </UButton>
     </div>
   </header>
-  <main class="container mx-auto px-4 lg:px-20 my-10">
+  <CharacterPresetsPage v-if="showPresets" v-model="presets" />
+  <main v-show="!showPresets" class="container mx-auto px-4 lg:px-20 my-10">
     <div class="flex flex-col lg:flex-row gap-4">
       <div class="min-w-0 flex-3">
         <UCard>
           <template #header>
             <h2 class="font-semibold">输入</h2>
           </template>
-          <ImageUploaderButton class="h-80" @update="(file) => uploadImage = file" />
+          <ImageUploaderButton class="h-80" :active="!showPresets" @update="selectImage" />
+          <p v-if="analyzing" class="mt-4 text-sm text-muted" role="status">正在识别…</p>
+          <p v-else-if="result" class="mt-4 text-sm leading-relaxed" aria-live="polite">
+            识别结果：{{ result.details }}。
+          </p>
         </UCard>
       </div>
       <UCard class="min-w-0 flex-3">
         <template #header>
-          <h2 class="font-semibold">参数</h2>
+          <h2 class="font-semibold">角色评分（+20 预估）</h2>
         </template>
-        <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
-          <div v-for="item in entries" :key="item.key" class="flex items-center gap-4">
-            <span class="w-12">{{ item.label }}</span>
-            <USlider v-model="weight[item.key]" :aria-label="item.label" class="min-w-0 flex-1" />
-            <span class="tabular-nums">{{ (weight[item.key] / 100).toFixed(2) }}</span>
-          </div>
-        </div>
-        <div class="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3">
-          <UFormField label="预设角色" class="col-span-2 sm:col-span-1">
-            <USelect :items="characterPresets" placeholder="请选择" class="w-full" @update:model-value="onSelectCharacterPreset" />
-          </UFormField>
-          <UFormField label="当前分数">
-            <UInputNumber v-model="infoRef.current" :increment="false" :decrement="false" class="w-full" />
-          </UFormField>
-          <UFormField label="毕业分数">
-            <UInputNumber v-model="infoRef.target" :increment="false" :decrement="false" class="w-full" />
-          </UFormField>
-        </div>
-        <UButton class="mt-6 w-full justify-center" @click="startAnalysis">开始分析</UButton>
+        <table v-if="rows.length" class="w-full border-collapse text-sm" aria-label="角色评分">
+          <thead class="border-b border-default text-muted">
+            <tr>
+              <th scope="col" class="pb-2 text-left font-medium">角色预设</th>
+              <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 20 百分位">P20</th>
+              <th scope="col" class="pb-2 pl-3 text-right font-semibold text-primary" aria-sort="descending" title="中位分">P50 ↓</th>
+              <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 90 百分位">P90</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr v-for="{ id, name, score } in rows" :key="id">
+              <th scope="row" class="break-all py-3 text-left font-medium">
+                <UButton v-if="score" size="xs" :variant="chartPresetId === id ? 'soft' : 'ghost'"
+                  :aria-pressed="chartPresetId === id" class="-ml-2 max-w-full text-left" @click="showChart(id)">
+                  <span class="whitespace-normal break-all">{{ name }}</span>
+                </UButton>
+                <template v-else>{{ name }}</template>
+              </th>
+              <td class="py-3 pl-3 text-right tabular-nums">{{ score?.p20.toFixed(2) ?? '—' }}</td>
+              <td class="py-3 pl-3 text-right font-semibold tabular-nums">{{ score?.p50.toFixed(2) ?? '—' }}</td>
+              <td class="py-3 pl-3 text-right tabular-nums">{{ score?.p90.toFixed(2) ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <template v-else>
+          <p class="mb-3 text-sm text-muted">还没有角色预设。</p>
+          <UButton to="#presets" variant="soft">前往角色预设</UButton>
+        </template>
       </UCard>
 
     </div>
 
-    <UCard class="mt-4 min-h-30">
+    <UCard v-if="chartRow?.score" class="mt-4 min-h-30">
       <template #header>
-        <h2 class="font-semibold">结果</h2>
+        <div class="flex items-center justify-between gap-4">
+          <h2 class="font-semibold">{{ chartRow.name }} · 强化分布</h2>
+          <UButton color="neutral" variant="ghost" size="xs" @click="chartPresetId = null">收起图表</UButton>
+        </div>
       </template>
       <p class="py-2">让我们看看是哪个旅行者，又出了极品圣遗物呢 ✨</p>
-      <div v-if="show.chart">
-        <p class="py-2">识别结果：{{ infoRef.artifactInfo }}。</p>
-        <p class="py-2">超过当前分数的概率：{{ (infoRef.currentProbability * 100).toFixed(2) }}%，达到毕业分数的概率：{{
-          (infoRef.targetProbability * 100).toFixed(2) }}%。</p>
-      </div>
-      <div v-if="show.chart">
+      <div ref="chartPanel" class="relative h-[28rem]">
         <canvas ref="chartCanvas" role="img" aria-label="圣遗物分数的概率密度和累计概率"></canvas>
       </div>
-      <USkeleton v-if="show.chartSkeleton" class="h-80" />
     </UCard>
 
   </main>
