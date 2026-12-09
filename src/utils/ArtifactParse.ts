@@ -1,159 +1,71 @@
 import type { OcrResult } from "../services/OcrService";
-import { AttrEnum, type Equipment, type AttrPair } from "./Artifact";
+import { Substats, type Artifact, type Substat, type SubstatKey } from "./Artifact";
 import type { Box } from "./Box";
 
-type RawEntry = [string] | [string, string];
+const levelPattern = /^\+(?:\d|1\d|20)$/;
+const startsWithNumber = /^\+?\d/;
+const numberPattern = /^\+?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/;
 
-function checkVerticalOverlapRate(box1: Box, box2: Box) {
-	const overlapHeight = Math.min(box1.y2, box2.y2) - Math.max(box1.y1, box2.y1);
-	if (overlapHeight <= 0) {
-		return -1;
-	}
-	const box1Height = box1.y2 - box1.y1;
-	return overlapHeight / box1Height;
+function overlapsTextRow(label: Box, value: Box): boolean {
+	const overlap = Math.min(label.y2, value.y2) - Math.max(label.y1, value.y1);
+	return overlap > (label.y2 - label.y1) * 0.8;
 }
 
-export function pairAttribute(data: OcrResult[], threshold: number = 0.8): RawEntry[] {
-	const sortedData = data.sort((a, b) => a.box.y1 - b.box.y1);
+function parseSubstat(label: string, rawValue: string): Substat {
+	const percent = rawValue.endsWith("%");
+	const key = Substats.findIndex(stat => stat.name === label && stat.percent === percent);
+	if (key === -1) throw new Error(`无法识别副词条「${label}」或其单位`);
 
-	const n = sortedData.length;
-	const paired: boolean[] = new Array(n).fill(false);
-	const results: RawEntry[] = [];
+	const digits = percent ? rawValue.slice(0, -1) : rawValue;
+	const value = numberPattern.test(digits) ? Number(digits.replaceAll(",", "")) : NaN;
+	if (!Number.isFinite(value) || value <= 0) throw new Error(`无法读取副词条「${label}」的数值`);
+	return { key: key as SubstatKey, value };
+}
 
-	const startWithNumber = /^\d/;
+export function parseArtifact(data: OcrResult[]): Artifact {
+	const rows = data.sort((a, b) => a.box.y1 - b.box.y1);
+	const levelIndex = rows.findIndex(({ text }) => levelPattern.test(text.trim()));
+	if (levelIndex === -1) throw new Error("未能读取强化等级，请将 +等级 和副词条一起截入图片");
+	const level = Number(rows[levelIndex].text.trim().slice(1));
+	const first = levelIndex + 1;
+	const used = new Set<OcrResult>();
+	let substats: [Substat, ...Substat[]] | undefined;
+	let seen = 0;
 
-	for (let i = 0; i < n; i++) {
-		if (paired[i]) continue;
-		const current = sortedData[i];
-		if (current.text.match(startWithNumber)) {
-			continue;
-		}
-		paired[i] = true;
-		if (current.text.startsWith('+')) {
-			results.push([current.text]);
-		} else if (current.text.indexOf('+') > 0) {
-			const [k, v] = current.text.split('+', 2);
-			results.push([k, v]);
+	// 等级以上的行不参与解析；那里可能是主词条。
+	for (let i = first; i < rows.length; i++) {
+		const row = rows[i];
+		const text = row.text.trim();
+		if (used.has(row) || !text || startsWithNumber.test(text)) continue;
+
+		const separator = text.indexOf("+");
+		let stat: Substat;
+		if (separator > 0) {
+			stat = parseSubstat(text.slice(0, separator).trim(), text.slice(separator + 1).trim());
 		} else {
-			let k = -1;
-			for (let j = 0; j < n; j++) {
-				if (j === i || paired[j]) continue;
-				const next = sortedData[j];
-				const overlapRate = checkVerticalOverlapRate(current.box, next.box);
-				if (overlapRate > threshold) {
-					if (k < 0 || next.box.x1 >= sortedData[k].box.x1) {
-						k = j;
-					}
+			let valueRow: OcrResult | undefined;
+			for (let j = first; j < rows.length; j++) {
+				const candidate = rows[j];
+				if (j === i || used.has(candidate) || !startsWithNumber.test(candidate.text.trim())) continue;
+				if (overlapsTextRow(row.box, candidate.box) && (!valueRow || candidate.box.x1 > valueRow.box.x1)) {
+					valueRow = candidate;
 				}
 			}
-			if (k >= 0) {
-				paired[k] = true;
-				const next = sortedData[k];
-				if (current.text !== "" && next.text !== "") {
-					results.push([current.text, next.text]);
-				}
+			if (!valueRow) {
+				if (Substats.some(({ name }) => name === text)) throw new Error(`无法读取副词条「${text}」的数值`);
+				continue;
 			}
+			used.add(valueRow);
+			stat = parseSubstat(text, valueRow.text.trim());
 		}
+
+		const bit = 1 << stat.key;
+		if (seen & bit) throw new Error(`副词条「${Substats[stat.key].shortName}」重复，请检查截图`);
+		seen |= bit;
+		if (substats) substats.push(stat);
+		else substats = [stat];
 	}
-	return results;
-}
 
-function parseSingle([label, val]: [string, string]): AttrPair {
-	// 去掉可能的空格
-	const v = val.trim();
-	const num = parseFloat(v.replace("%", ""));
-	const hasPercent = v.endsWith("%");
-	const value = hasPercent ? num / 100 : num;
-
-	switch (label) {
-		case "攻击力":
-			return {
-				key: hasPercent ? AttrEnum.ATK_PERCENT : AttrEnum.ATK,
-				value
-			};
-		case "防御力":
-			return {
-				key: hasPercent ? AttrEnum.DEF_PERCENT : AttrEnum.DEF,
-				value
-			};
-		case "生命值":
-			return {
-				key: hasPercent ? AttrEnum.HP_PERCENT : AttrEnum.HP,
-				value
-			};
-		case "暴击率":
-			return { key: AttrEnum.CRIT_RATE, value };
-		case "暴击伤害":
-			return { key: AttrEnum.CRIT_DMG, value };
-		case "元素充能效率":
-			return { key: AttrEnum.ENERGY_RECHARGE, value };
-		case "元素精通":
-			return { key: AttrEnum.ELEMENTAL_MASTERY, value };
-		case "风元素伤害加成":
-			return { key: AttrEnum.ANEMO_BONUS, value };
-		case "岩元素伤害加成":
-			return { key: AttrEnum.GEO_BONUS, value };
-		case "雷元素伤害加成":
-			return { key: AttrEnum.ELECTRO_BONUS, value };
-		case "草元素伤害加成":
-			return { key: AttrEnum.DENDRO_BONUS, value };
-		case "水元素伤害加成":
-			return { key: AttrEnum.HYDRO_BONUS, value };
-		case "火元素伤害加成":
-			return { key: AttrEnum.PYRO_BONUS, value };
-		case "冰元素伤害加成":
-			return { key: AttrEnum.CRYO_BONUS, value };
-		case "物理伤害加成":
-			return { key: AttrEnum.PHYSICAL_BONUS, value };
-		case "治疗加成":
-			return { key: AttrEnum.HEALING_BONUS, value };
-		default:
-			throw new Error(`未知属性标签：${label}`);
-	}
-}
-
-export function parseEquipment(raw: RawEntry[]): Equipment {
-	const lvlIndex = raw.findIndex(([text]) => text.startsWith("+"));
-
-	const level = lvlIndex >= 0 ? parseInt(raw[lvlIndex][0].slice(1)) : null;
-
-	let mainRaw: [string, string] | null = null;
-	let subRaws: [string, string][] = [];
-
-	if (level !== null) {
-		// 有等级：等级上一条一定是主属性
-		if (lvlIndex > 0 && raw[lvlIndex - 1].length === 2) {
-			mainRaw = raw[lvlIndex - 1] as [string, string];
-		}
-		// 等级之后的所有双元素都是副属性
-		const allAttrs = raw
-			.slice(lvlIndex + 1)
-			.filter(e => e.length === 2) as [string, string][];
-		if (allAttrs.length < 5) {
-			// 5 个属性，全当作副属性
-			subRaws = allAttrs;
-		} else {
-			// 2~4 个属性，暂假设第一条是主属性，其余是副属性
-			mainRaw = allAttrs.shift() ?? null;
-			subRaws = allAttrs;
-		}
-	} else {
-		// 无等级
-		const allAttrs = raw.filter(e => e.length === 2) as [string, string][];
-		if (allAttrs.length < 5) {
-			// 5 个属性，全当作副属性
-			subRaws = allAttrs;
-		} else {
-			// 2~4 个属性，暂假设第一条是主属性，其余是副属性
-			mainRaw = allAttrs.shift() ?? null;
-			subRaws = allAttrs;
-		}
-	}
-	return {
-		setName: null,
-		position: null,
-		level,
-		mainAttr: mainRaw ? parseSingle(mainRaw) : null,
-		subAttrs: subRaws.map(parseSingle),
-	};
+	if (!substats || substats.length > 4) throw new Error("未能读取副词条，请重新截取完整词条区域");
+	return { level, substats };
 }

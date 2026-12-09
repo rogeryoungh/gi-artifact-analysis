@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { AttrNameShort } from '../utils/Artifact';
+import { Substats } from '../utils/Artifact';
 import { storeCharacterPresets, type CharacterPreset } from '../utils/CharacterPresets';
 
 const presets = defineModel<CharacterPreset[]>({ required: true });
@@ -9,7 +9,7 @@ const confirmingDelete = ref(false);
 const draft = ref({ id: null as number | null, name: '', weights: emptyWeights() });
 
 function emptyWeights() {
-  return new Array<number>(AttrNameShort.length).fill(0);
+  return new Array<number>(Substats.length).fill(0);
 }
 
 function createPreset() {
@@ -97,9 +97,9 @@ function deletePreset() {
           <section aria-labelledby="substat-weights">
             <h3 id="substat-weights" class="mb-4 font-medium">副词条权重</h3>
             <div class="grid grid-cols-2 gap-x-8 gap-y-4">
-              <div v-for="(label, index) in AttrNameShort" :key="label" class="flex items-center gap-3">
-                <span class="w-12 shrink-0 text-sm">{{ label }}</span>
-                <USlider v-model="draft.weights[index]" :aria-label="label" class="min-w-0 flex-1" />
+              <div v-for="({ shortName }, index) in Substats" :key="shortName" class="flex items-center gap-3">
+                <span class="w-12 shrink-0 text-sm">{{ shortName }}</span>
+                <USlider v-model="draft.weights[index]" :aria-label="shortName" class="min-w-0 flex-1" />
                 <span class="w-8 text-right text-sm tabular-nums">{{ draft.weights[index] }}</span>
               </div>
             </div>

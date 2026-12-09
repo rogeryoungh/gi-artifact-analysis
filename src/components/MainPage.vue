@@ -7,8 +7,9 @@ import {
   CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from "chart.js";
-import { calculateScoreDistribution, equipmentToRollTenths, equipmentToString, scoreDistributionToCurve } from "../utils/Artifact";
-import { pairAttribute as matchAttribute, parseEquipment } from "../utils/ArtifactParse";
+import { formatArtifact, type Artifact } from "../utils/Artifact";
+import { parseArtifact } from "../utils/ArtifactParse";
+import { calculateScoreDistribution, scoreDistributionToCurve } from "../utils/ArtifactScore";
 import { loadCharacterPresets } from "../utils/CharacterPresets";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
@@ -26,13 +27,14 @@ onUnmounted(() => window.removeEventListener("hashchange", updatePage));
 let modelReady: Promise<void> | undefined;
 let pendingImage: File | undefined;
 const analyzing = ref(false);
-const result = shallowRef<{ level: number; rolls: number[]; details: string } | null>(null);
+const result = shallowRef<Artifact | null>(null);
+const artifactDescription = computed(() => result.value && formatArtifact(result.value));
 const chartPresetId = ref<number | null>(null);
 const rows = computed(() => {
   const artifact = result.value;
   if (!artifact) return presets.value.map(({ id, name }) => ({ id, name, score: null }));
   return presets.value.map(({ id, name, weights }) => ({
-    id, name, score: calculateScoreDistribution(artifact.level, artifact.rolls, weights),
+    id, name, score: calculateScoreDistribution(artifact, weights),
   })).sort((a, b) => b.score.p50 - a.score.p50);
 });
 const chartRow = computed(() => rows.value.find(row => row.id === chartPresetId.value));
@@ -128,15 +130,6 @@ async function showChart(id: number) {
   chartPanel.value?.scrollIntoView({ block: "nearest" });
 }
 
-const processEquipment = async (file: File) => {
-  const res = await ocrService.detectAndRecognize(file);
-  console.log("OCR 结果", res);
-  const pairedResult = matchAttribute(res);
-  const parsedResult = parseEquipment(pairedResult);
-  console.log("配对结果", parsedResult);
-  return parsedResult;
-}
-
 async function selectImage(file: File) {
   pendingImage = file;
   result.value = null;
@@ -150,14 +143,13 @@ async function selectImage(file: File) {
     try {
       await (modelReady ??= ocrService.init());
       if (pendingImage) continue;
-      const parsed = await processEquipment(image);
+      const recognized = await ocrService.detectAndRecognize(image);
       if (pendingImage) continue;
 
-      const level = parsed.level;
-      if (level === null || !Number.isInteger(level) || level < 0 || level > 20) {
-        throw new Error("未能读取强化等级，请将 +等级 和副词条一起截入图片");
-      }
-      result.value = { level, rolls: equipmentToRollTenths(parsed), details: equipmentToString(parsed) };
+      console.log("OCR 结果", recognized);
+      const artifact = parseArtifact(recognized);
+      console.log("配对结果", artifact);
+      result.value = artifact;
     } catch (error) {
       if (!pendingImage) {
         toast.add({ color: "error", title: "识别失败", description: (error as Error).message });
@@ -196,7 +188,7 @@ async function selectImage(file: File) {
           <ImageUploaderButton class="h-80" :active="!showPresets" @update="selectImage" />
           <p v-if="analyzing" class="mt-4 text-sm text-muted" role="status">正在识别…</p>
           <p v-else-if="result" class="mt-4 text-sm leading-relaxed" aria-live="polite">
-            识别结果：{{ result.details }}。
+            识别结果：{{ artifactDescription }}。
           </p>
         </UCard>
       </div>
