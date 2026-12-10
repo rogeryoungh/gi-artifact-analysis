@@ -6,12 +6,15 @@ let model: InferenceSession | null = null;
 
 self.onmessage = async (e: MessageEvent<WorkerRequest<any>>) => {
   const { id, method, params } = e.data;
-  let result: any;
-  if (method === "init") {
-    model = await initModel();
-    result = "Successfully initialized model";
-  } else {
-    result = await detection(model!, params);
+  try {
+    if (method === "init") {
+      model = await initModel();
+      self.postMessage({ id, result: "Successfully initialized model" });
+    } else {
+      const result = await detection(model!, params);
+      self.postMessage({ id, result });
+    }
+  } catch (error) {
+    self.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
   }
-  self.postMessage({ id, result });
 };

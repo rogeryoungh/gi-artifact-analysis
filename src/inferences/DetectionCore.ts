@@ -2,76 +2,44 @@ import { InferenceSession, Tensor } from 'onnxruntime-web';
 import { dbPostProcess } from '../utils/DBPostprocess';
 import { setWasmPath } from './Common';
 
-const TARGET_W = 640;
-const TARGET_H = 640;
-const DET_INPUT_SIZE = [3, TARGET_H, TARGET_W] as const; // 640x640
-const DET_MODEL_PATH = '/models/det.onnx';
-
+// PaddlePaddle/PP-OCRv6_tiny_det_onnx @ 2ba1506c0380b8f0b03dd142459aac66d4421f6c
+const DET_MODEL_PATH = '/models/pp-ocrv6-tiny-det.onnx';
+const LONG_SIDE = 640;
+const STRIDE = 32;
 
 export async function initModel() {
 	setWasmPath();
-	return await InferenceSession.create(DET_MODEL_PATH);
+	return InferenceSession.create(DET_MODEL_PATH);
 }
 
-
-function getScaler(width: number, height: number): number {
-	return Math.min(TARGET_W / width, TARGET_H / height);
-}
-
-function preprocess(image: ImageBitmap): Float32Array {
-	// 1. 缩放到 640x640
-	const { width, height } = image;
-	const canvas = new OffscreenCanvas(TARGET_W, TARGET_H);
+function preprocess(image: ImageBitmap): Tensor {
+	const scale = LONG_SIDE / Math.max(image.width, image.height);
+	const width = Math.max(STRIDE, Math.round(image.width * scale / STRIDE) * STRIDE);
+	const height = Math.max(STRIDE, Math.round(image.height * scale / STRIDE) * STRIDE);
+	const canvas = new OffscreenCanvas(width, height);
 	const ctx = canvas.getContext('2d')!;
-	const scale = getScaler(width, height);
-	const newW = Math.floor(width * scale);
-	const newH = Math.floor(height * scale);
+	ctx.drawImage(image, 0, 0, width, height);
+	const { data } = ctx.getImageData(0, 0, width, height);
 
-	ctx.fillRect(0, 0, TARGET_W, TARGET_H);
-	ctx.drawImage(image, 0, 0, newW, newH);
-
-	// 2. 获取图像数据
-	const resizedData = ctx.getImageData(0, 0, TARGET_W, TARGET_H).data;
-
-	// 3. 转换为 Float32Array
-	const WH = TARGET_W * TARGET_H;
-	const arr = new Float32Array(WH * 3);
-	for (let i = 0; i < WH; i++) {
-		arr[i] = resizedData[i * 4] / 255.0; // R
-		arr[i + WH] = resizedData[i * 4 + 1] / 255.0; // G
-		arr[i + WH * 2] = resizedData[i * 4 + 2] / 255.0; // B
+	// The published model takes normalized BGR planes, not RGB in [0, 1].
+	const planeSize = width * height;
+	const input = new Float32Array(3 * planeSize);
+	for (let i = 0, src = 0; i < planeSize; i++, src += 4) {
+		input[i] = (data[src + 2] / 255 - 0.485) / 0.229;
+		input[i + planeSize] = (data[src + 1] / 255 - 0.456) / 0.224;
+		input[i + 2 * planeSize] = (data[src] / 255 - 0.406) / 0.225;
 	}
-	return arr;
+	return new Tensor('float32', input, [1, 3, height, width]);
 }
 
-async function detectionInference(detSession: InferenceSession, imageF32: Float32Array):
-	Promise<Float32Array> {
-	const [c, h, w] = DET_INPUT_SIZE;
-	const inputName = detSession.inputNames[0];
-	const tensor = new Tensor('float32', imageF32, [1, c, h, w]);
-	const outputMap = await detSession.run({ [inputName]: tensor });
-	const ret = outputMap[detSession.outputNames[0]].data as Float32Array;
-	return ret;
-}
-
-function postprocess(
-	probArray: Float32Array,
-	width: number,
-	height: number
-): number[][] {
-	const boxes = dbPostProcess(probArray, TARGET_W, TARGET_H);
-	const scaler = getScaler(width, height);
-	const scaledBoxes = boxes.map(({ x1, y1, x2, y2 }) => {
-		return [x1 / scaler, y1 / scaler, x2 / scaler, y2 / scaler];
-	});
-	return scaledBoxes;
-}
-
-
-export async function detection(detSession: InferenceSession, imageBitmap: ImageBitmap) {
-	const { width, height } = imageBitmap;
-	const imageF32 = preprocess(imageBitmap);
-	const boxes = await detectionInference(detSession, imageF32);
-	const finalBoxes = postprocess(boxes, width, height);
-	return finalBoxes;
+export async function detection(session: InferenceSession, image: ImageBitmap) {
+	const outputs = await session.run({ [session.inputNames[0]]: preprocess(image) });
+	const output = outputs[session.outputNames[0]];
+	const [, , height, width] = output.dims;
+	const xScale = image.width / width;
+	const yScale = image.height / height;
+	return dbPostProcess(output.data as Float32Array, width, height).map(({ x1, y1, x2, y2 }) => [
+		Math.floor(x1 * xScale), Math.floor(y1 * yScale),
+		Math.ceil(x2 * xScale), Math.ceil(y2 * yScale),
+	]);
 }
