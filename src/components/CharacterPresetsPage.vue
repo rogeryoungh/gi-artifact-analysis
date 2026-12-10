@@ -4,6 +4,7 @@ import { Substats } from '../utils/Artifact';
 import {
   ArtifactSlotOptions, ArtifactSlots, MainStatNames, mainStatOptions, type MainStatKey,
 } from '../utils/ArtifactFields';
+import { ArtifactSetNames, type ArtifactSetName } from '../utils/ArtifactSets';
 import { buildPresetRules, storeCharacterPresets, type CharacterPreset, type PresetRule } from '../utils/CharacterPresets';
 
 const presets = defineModel<CharacterPreset[]>({ required: true });
@@ -17,13 +18,15 @@ interface RuleDraft {
 }
 
 let nextDraftId = 0;
+const unsetSet = '不设套装';
+const setOptions: (ArtifactSetName | typeof unsetSet)[] = [unsetSet, ...ArtifactSetNames];
 const slotOptions = [
   { label: '通用（不限部位）', value: 'general' as const },
   { label: '花羽', value: 'flowerFeather' as const },
   ...ArtifactSlotOptions.filter(({ value }) => value !== 'flower' && value !== 'feather'),
 ];
-const draft = ref<{ id: number | null; name: string; rules: RuleDraft[] }>({
-  id: null, name: '', rules: [makeRule('general')],
+const draft = ref<{ id: number | null; name: string; setName: ArtifactSetName | typeof unsetSet; rules: RuleDraft[] }>({
+  id: null, name: '', setName: unsetSet, rules: [makeRule('general')],
 });
 const activeRuleId = ref<number | null>(draft.value.rules[0].id);
 const activeRule = computed(() => draft.value.rules.find(rule => rule.id === activeRuleId.value));
@@ -48,13 +51,13 @@ function makeRule(slot?: PresetRule['slot'], source?: PresetRule): RuleDraft {
 
 function createPreset() {
   const rule = makeRule('general');
-  draft.value = { id: null, name: '', rules: [rule] };
+  draft.value = { id: null, name: '', setName: unsetSet, rules: [rule] };
   activeRuleId.value = rule.id;
   saveError.value = undefined;
 }
 
-function editPreset({ id, name, rules }: CharacterPreset) {
-  draft.value = { id, name, rules: rules.map(rule => makeRule(rule.slot, rule)) };
+function editPreset({ id, name, setName, rules }: CharacterPreset) {
+  draft.value = { id, name, setName: setName ?? unsetSet, rules: rules.map(rule => makeRule(rule.slot, rule)) };
   activeRuleId.value = rules.length === 1 ? draft.value.rules[0].id : null;
   saveError.value = undefined;
 }
@@ -126,7 +129,8 @@ function savePreset() {
   }
   const existingId = draft.value.id;
   const id = existingId ?? presets.value.reduce((max, preset) => Math.max(max, preset.id), 0) + 1;
-  const preset = { id, name, rules: ruleResult.rules };
+  const setName = draft.value.setName === unsetSet ? null : draft.value.setName;
+  const preset: CharacterPreset = { id, name, setName, rules: ruleResult.rules };
   const next = existingId === null
     ? [...presets.value, preset]
     : presets.value.map(item => item.id === existingId ? preset : item);
@@ -177,9 +181,15 @@ function deletePreset() {
           <h2 class="font-semibold">{{ draft.id === null ? '新建角色预设' : '编辑角色预设' }}</h2>
         </template>
         <form class="space-y-6" @submit.prevent="savePreset">
-          <UFormField label="预设名称" required>
-            <UInput v-model="draft.name" required placeholder="例如：刻晴 · 激化" class="w-full max-w-sm" />
-          </UFormField>
+          <div class="grid grid-cols-2 gap-4">
+            <UFormField label="预设名称" required>
+              <UInput v-model="draft.name" required placeholder="例如：刻晴 · 激化" class="w-full" />
+            </UFormField>
+            <UFormField label="偏好套装">
+              <USelectMenu v-model="draft.setName" :items="setOptions" :search-input="{ placeholder: '搜索套装名' }"
+                class="w-full" />
+            </UFormField>
+          </div>
 
           <section aria-labelledby="preset-rule-list">
             <div class="mb-3 flex items-center justify-between gap-2">

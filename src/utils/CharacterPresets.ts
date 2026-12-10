@@ -1,4 +1,5 @@
 import { ArtifactSlots, MainStatNames, type ArtifactSlot, type MainStatKey } from './ArtifactFields';
+import type { ArtifactSetName } from './ArtifactSets';
 
 export interface PresetRule {
   readonly slot: ArtifactSlot | 'general' | 'flowerFeather';
@@ -11,9 +12,11 @@ type PresetRules = readonly [PresetRule, ...PresetRule[]];
 export interface CharacterPreset {
   readonly id: number;
   readonly name: string;
+  readonly setName: ArtifactSetName | null;
   readonly rules: PresetRules;
 }
 
+type StoredPreset = Omit<CharacterPreset, 'setName'> & Partial<Pick<CharacterPreset, 'setName'>>;
 type LegacyPreset = Pick<CharacterPreset, 'id' | 'name'> & Pick<PresetRule, 'weights'>;
 
 type MultiSlotPreset = Pick<CharacterPreset, 'id' | 'name'> & {
@@ -23,13 +26,40 @@ type MultiSlotPreset = Pick<CharacterPreset, 'id' | 'name'> & {
   }[];
 };
 
-const STORAGE_KEY = 'artifact-analysis.character-presets.v3';
+const STORAGE_KEY = 'artifact-analysis.character-presets.v4';
+const SINGLE_SLOT_STORAGE_KEY = 'artifact-analysis.character-presets.v3';
 const MULTI_SLOT_STORAGE_KEY = 'artifact-analysis.character-presets.v2';
 const LEGACY_STORAGE_KEY = 'artifact-analysis.character-presets.v1';
 const flowerFeatherSlots = ['flower', 'feather'] as const;
 
+const stockBuilds = [
+  {
+    id: 2, name: '刻晴', setName: '如雷的盛怒', sands: 'atkPercent', goblet: 'electroDamage',
+    weights: [0, 75, 0, 0, 0, 0, 100, 100, 75, 0],
+  },
+  {
+    id: 3, name: '那维莱特', setName: '逐影猎人', sands: 'hpPercent', goblet: 'hydroDamage',
+    weights: [0, 0, 0, 100, 0, 0, 100, 100, 0, 15],
+  },
+] as const;
+
+function upgradePreset({ id, name, rules, setName }: StoredPreset): CharacterPreset {
+  const stockBuild = stockBuilds.find(build => build.id === id && build.name === name);
+  const { slot, weights } = rules[0];
+  if (stockBuild && rules.length === 1 && slot === 'general' &&
+      weights.length === stockBuild.weights.length && weights.every((value, index) => value === stockBuild.weights[index])) {
+    rules = [
+      { slot: 'flowerFeather', mainStats: [], weights },
+      { slot: 'sands', mainStats: [stockBuild.sands], weights },
+      { slot: 'goblet', mainStats: [stockBuild.goblet], weights },
+      { slot: 'circlet', mainStats: ['critRate', 'critDamage'], weights },
+    ];
+  }
+  return { id, name, rules, setName: setName === undefined ? stockBuild?.setName ?? null : setName };
+}
+
 function withGeneralRule({ id, name, weights }: LegacyPreset): CharacterPreset {
-  return { id, name, rules: [{ slot: 'general', mainStats: [], weights }] };
+  return upgradePreset({ id, name, rules: [{ slot: 'general', mainStats: [], weights }] });
 }
 
 function splitMultiSlotRules({ id, name, rules }: MultiSlotPreset): CharacterPreset {
@@ -51,7 +81,7 @@ function splitMultiSlotRules({ id, name, rules }: MultiSlotPreset): CharacterPre
     }
     for (const [slot, mainStats] of bySlot) split.push({ slot, mainStats, weights });
   }
-  return { id, name, rules: split as [PresetRule, ...PresetRule[]] };
+  return upgradePreset({ id, name, rules: split as [PresetRule, ...PresetRule[]] });
 }
 
 export function loadCharacterPresets(): CharacterPreset[] {
@@ -60,6 +90,11 @@ export function loadCharacterPresets(): CharacterPreset[] {
     if (saved !== null) {
       const presets: unknown = JSON.parse(saved);
       if (Array.isArray(presets)) return presets;
+    }
+    const singleSlot = localStorage.getItem(SINGLE_SLOT_STORAGE_KEY);
+    if (singleSlot !== null) {
+      const presets: unknown = JSON.parse(singleSlot);
+      if (Array.isArray(presets)) return presets.map(upgradePreset);
     }
     const multiSlot = localStorage.getItem(MULTI_SLOT_STORAGE_KEY);
     if (multiSlot !== null) {
@@ -77,8 +112,7 @@ export function loadCharacterPresets(): CharacterPreset[] {
 
   return [
     withGeneralRule({ id: 1, name: '攻击力模型', weights: [0, 100, 0, 0, 0, 0, 100, 100, 0, 0] }),
-    withGeneralRule({ id: 2, name: '刻晴', weights: [0, 75, 0, 0, 0, 0, 100, 100, 75, 0] }),
-    withGeneralRule({ id: 3, name: '那维莱特', weights: [0, 0, 0, 100, 0, 0, 100, 100, 0, 15] }),
+    ...stockBuilds.map(withGeneralRule),
   ];
 }
 

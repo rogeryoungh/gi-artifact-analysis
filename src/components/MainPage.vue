@@ -35,23 +35,38 @@ const imageRevision = ref(0);
 const fieldSelection = shallowRef<ArtifactFieldSelection>();
 const selectedSlot = computed(() => fieldSelection.value?.slot);
 const selectedMainStat = computed(() => fieldSelection.value?.mainStat);
+const selectedSet = computed(() => fieldSelection.value?.setName);
 const chartPresetId = ref<number | null>(null);
-const rows = computed(() => {
+const scoredRows = computed(() => {
   const artifact = result.value;
-  if (!artifact) return presets.value.map(({ id, name }) => ({ id, name, score: null, status: undefined }));
+  if (!artifact) return [];
   const slot = selectedSlot.value;
   const mainStat = selectedMainStat.value;
-  return presets.value.map(preset => {
+  const rows = [];
+  for (const preset of presets.value) {
     const rule = matchingPresetRule(preset, slot, mainStat);
-    const { id, name } = preset;
-    return {
-      id, name,
-      score: rule ? calculateScoreDistribution(artifact, rule.weights) : null,
-      status: rule ? undefined : slot && mainStat ? "无匹配筛选" : "待选部位和主词条",
-    };
-  }).sort((a, b) => (b.score?.p50 ?? -1) - (a.score?.p50 ?? -1));
+    if (!rule) continue;
+    const { id, name, setName } = preset;
+    rows.push({ id, name, setName, score: calculateScoreDistribution(artifact, rule.weights) });
+  }
+  return rows;
 });
-const chartRow = computed(() => rows.value.find(row => row.id === chartPresetId.value));
+const scoreGroups = computed(() => {
+  const setName = selectedSet.value;
+  type ScoreRow = (typeof scoredRows.value)[number];
+  const matching: ScoreRow[] = [];
+  const other: ScoreRow[] = [];
+  for (const row of scoredRows.value) {
+    const group = row.setName === setName ? matching : other;
+    group.push(row);
+  }
+  const byP50 = (a: ScoreRow, b: ScoreRow) => b.score.p50 - a.score.p50;
+  return [
+    { title: "套装适配", rows: matching.sort(byP50) },
+    { title: "散件适配", rows: other.sort(byP50) },
+  ];
+});
+const chartRow = computed(() => scoredRows.value.find(row => row.id === chartPresetId.value));
 
 const chartPanel = ref<HTMLDivElement | null>(null);
 const chartCanvas = ref<HTMLCanvasElement | null>(null);
@@ -131,7 +146,6 @@ watch(chartRow, row => {
     chartPresetId.value = null;
     return;
   }
-  if (!row.score) return;
   const { labels, density, cumulative } = scoreDistributionToCurve(row.score);
   chartData.labels = labels;
   chartData.datasets[0].data = density;
@@ -214,40 +228,44 @@ async function selectImage(file: File) {
         <template #header>
           <h2 class="font-semibold">角色评分（+20 预估）</h2>
         </template>
-        <table v-if="rows.length" class="w-full border-collapse text-sm" aria-label="角色评分">
-          <thead class="border-b border-default text-muted">
-            <tr>
-              <th scope="col" class="pb-2 text-left font-medium">角色预设</th>
-              <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 20 百分位">P20</th>
-              <th scope="col" class="pb-2 pl-3 text-right font-semibold text-primary" aria-sort="descending" title="中位分">P50 ↓</th>
-              <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 90 百分位">P90</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-default">
-            <tr v-for="{ id, name, score, status } in rows" :key="id">
-              <th scope="row" class="break-all py-3 text-left font-medium">
-                <UButton v-if="score" size="xs" :variant="chartPresetId === id ? 'soft' : 'ghost'"
-                  :aria-pressed="chartPresetId === id" class="-ml-2 max-w-full text-left" @click="showChart(id)">
-                  <span class="whitespace-normal break-all">{{ name }}</span>
-                </UButton>
-                <template v-else>{{ name }}</template>
-                <span v-if="status" class="block text-xs font-normal text-muted">{{ status }}</span>
-              </th>
-              <td class="py-3 pl-3 text-right tabular-nums">{{ score?.p20.toFixed(2) ?? '—' }}</td>
-              <td class="py-3 pl-3 text-right font-semibold tabular-nums">{{ score?.p50.toFixed(2) ?? '—' }}</td>
-              <td class="py-3 pl-3 text-right tabular-nums">{{ score?.p90.toFixed(2) ?? '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <template v-else>
+        <div class="space-y-5">
+          <section v-for="group in scoreGroups" :key="group.title">
+            <h3 class="mb-3 text-sm font-semibold">{{ group.title }}</h3>
+            <table v-if="group.rows.length" class="w-full border-collapse text-sm" :aria-label="group.title">
+              <thead class="border-b border-default text-muted">
+                <tr>
+                  <th scope="col" class="pb-2 text-left font-medium">角色预设</th>
+                  <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 20 百分位">P20</th>
+                  <th scope="col" aria-sort="descending" class="pb-2 pl-3 text-right font-semibold text-primary" title="中位分">P50 ↓</th>
+                  <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 90 百分位">P90</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-default">
+                <tr v-for="{ id, name, score } in group.rows" :key="id">
+                  <th scope="row" class="break-all py-3 text-left font-medium">
+                    <UButton size="xs" :variant="chartPresetId === id ? 'soft' : 'ghost'"
+                      :aria-pressed="chartPresetId === id" class="-ml-2 max-w-full text-left" @click="showChart(id)">
+                      <span class="whitespace-normal break-all">{{ name }}</span>
+                    </UButton>
+                  </th>
+                  <td class="py-3 pl-3 text-right tabular-nums">{{ score.p20.toFixed(2) }}</td>
+                  <td class="py-3 pl-3 text-right font-semibold tabular-nums">{{ score.p50.toFixed(2) }}</td>
+                  <td class="py-3 pl-3 text-right tabular-nums">{{ score.p90.toFixed(2) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="text-sm text-muted">无</p>
+          </section>
+        </div>
+        <div v-if="!presets.length" class="mt-5">
           <p class="mb-3 text-sm text-muted">还没有角色预设。</p>
           <UButton to="#presets" variant="soft">前往角色预设</UButton>
-        </template>
+        </div>
       </UCard>
 
     </div>
 
-    <UCard v-if="chartRow?.score" class="mt-4 min-h-30">
+    <UCard v-if="chartRow" class="mt-4 min-h-30">
       <template #header>
         <div class="flex items-center justify-between gap-4">
           <h2 class="font-semibold">{{ chartRow.name }} · 强化分布</h2>
