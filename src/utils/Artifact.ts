@@ -24,10 +24,13 @@ export const Substats = [
 	{ name: "元素充能效率", shortName: "充能", percent: true, maxRoll: 6.48 },
 ] as const;
 
+export const SUBSTAT_ACTIVATION_LEVEL = 4;
+
 export interface Substat {
 	readonly key: SubstatKey;
 	// 百分比副词条用百分点存储，例如 5.8% 存为 5.8。
 	readonly value: number;
+	readonly pending?: true;
 }
 
 export interface Artifact {
@@ -37,7 +40,7 @@ export interface Artifact {
 
 interface ArtifactDraft {
 	readonly level?: number;
-	readonly substats: readonly { readonly key?: SubstatKey; readonly value?: number }[];
+	readonly substats: readonly Partial<Substat>[];
 }
 
 export function validateArtifact({ level, substats }: ArtifactDraft): { artifact: Artifact } | { error: string } {
@@ -47,7 +50,8 @@ export function validateArtifact({ level, substats }: ArtifactDraft): { artifact
 	if (!substats.length || substats.length > 4) return { error: "请填写 1 到 4 条副词条" };
 
 	let seen = 0;
-	for (const { key, value } of substats) {
+	let pendingCount = 0;
+	for (const { key, value, pending } of substats) {
 		if (key === undefined) return { error: "请选择副词条类型" };
 		if (value === undefined || !Number.isFinite(value) || value <= 0) {
 			return { error: `副词条「${Substats[key].shortName}」须填写大于 0 的数值` };
@@ -55,6 +59,10 @@ export function validateArtifact({ level, substats }: ArtifactDraft): { artifact
 		const bit = 1 << key;
 		if (seen & bit) return { error: `副词条「${Substats[key].shortName}」重复` };
 		seen |= bit;
+		if (pending) pendingCount++;
+	}
+	if (pendingCount && (pendingCount !== 1 || substats.length !== 4 || level >= SUBSTAT_ACTIVATION_LEVEL)) {
+		return { error: "待激活副词条只能是 +4 前尚未激活的第四条" };
 	}
 	return { artifact: { level, substats: substats as Artifact["substats"] } };
 }

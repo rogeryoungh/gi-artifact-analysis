@@ -7,6 +7,7 @@ import type { Box } from "./Box";
 const levelPattern = /^\+(?:\d|1\d|20)$/;
 const startsWithNumber = /^\+?\d/;
 const numberPattern = /^\+?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/;
+const pendingSuffix = /\(待激活\)$/;
 const slotsByName = new Map<string, ArtifactSlot>(ArtifactSlotOptions.map(({ label, value }) => [label, value]));
 const setsByName = new Map<string, ArtifactSetName>(ArtifactSetNames.map(name => [name, name]));
 
@@ -71,13 +72,14 @@ function overlapsTextRow(label: Box, value: Box): boolean {
 }
 
 function parseSubstat(label: string, rawValue: string): Substat | ParseError {
-	const percent = rawValue.endsWith("%");
+	const valueText = rawValue.replace(pendingSuffix, "");
+	const percent = valueText.endsWith("%");
 	const key = Substats.findIndex(stat => stat.name === label && stat.percent === percent);
 	if (key === -1) return { error: `无法识别副词条「${label}」或其单位` };
 
-	const digits = percent ? rawValue.slice(0, -1) : rawValue;
+	const digits = percent ? valueText.slice(0, -1) : valueText;
 	const value = numberPattern.test(digits) ? Number(digits.replaceAll(",", "")) : NaN;
-	return { key: key as SubstatKey, value };
+	return valueText === rawValue ? { key: key as SubstatKey, value } : { key: key as SubstatKey, value, pending: true };
 }
 
 export function parseArtifact(data: readonly OcrResult[]): ParseResult {

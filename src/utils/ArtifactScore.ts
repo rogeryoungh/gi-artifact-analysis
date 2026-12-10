@@ -14,16 +14,18 @@ export interface ScoreDistribution {
 }
 
 export function calculateScoreDistribution({ level, substats }: Artifact, weights: readonly number[]): ScoreDistribution {
-	const upgrades = Math.ceil((20 - level) / 4);
+	let upgrades = Math.ceil((20 - level) / 4);
 	const present: number[] = [];
 	const missing: number[] = [];
 	let base = 0;
 	let presentKeys = 0;
-	for (const { key, value } of substats) {
+	for (const { key, value, pending } of substats) {
 		const weight = weights[key];
 		present.push(weight);
 		presentKeys |= 1 << key;
 		base += Math.round(value / Substats[key].maxRoll * 10) * weight;
+		// The shown roll is guaranteed at +4 and consumes that upgrade.
+		if (pending) upgrades--;
 	}
 	for (let key = 0; key < Substats.length; key++) {
 		if (!(presentKeys & (1 << key))) missing.push(weights[key]);

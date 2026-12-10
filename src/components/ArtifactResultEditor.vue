@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Substats, validateArtifact, type Artifact, type SubstatKey } from '../utils/Artifact';
+import { SUBSTAT_ACTIVATION_LEVEL, Substats, validateArtifact, type Artifact, type SubstatKey } from '../utils/Artifact';
 import { ArtifactSlotOptions, mainStatForSlot, mainStatOptions, type ArtifactFieldSelection, type ArtifactSlot, type MainStatKey } from '../utils/ArtifactFields';
 import { ArtifactSetNames, type ArtifactSetName } from '../utils/ArtifactSets';
 
@@ -9,7 +9,7 @@ const emit = defineEmits<{ change: [artifact: Artifact | null] }>();
 
 const selection = defineModel<ArtifactFieldSelection>();
 const level = ref<string>();
-const substats = ref<{ id: number; key?: SubstatKey; value?: string }[]>([]);
+const substats = ref<{ id: number; key?: SubstatKey; value?: string; pending?: true }[]>([]);
 const error = ref<string>();
 const edited = ref(false);
 let nextSubstatId = 0;
@@ -17,6 +17,7 @@ const substatOptions = Substats.map(({ shortName }, key) => ({ label: shortName,
 const unsetSet = '未选择';
 const setOptions: (ArtifactSetName | typeof unsetSet)[] = [unsetSet, ...ArtifactSetNames];
 const mainStats = computed(() => mainStatOptions(selection.value?.slot));
+const beforeActivation = computed(() => !(Number(level.value) >= SUBSTAT_ACTIVATION_LEVEL));
 
 function selectSlot(slot: ArtifactSlot) {
   selection.value = { ...selection.value, slot, mainStat: mainStatForSlot(slot, selection.value?.mainStat) };
@@ -33,7 +34,7 @@ function selectSet(value?: ArtifactSetName | typeof unsetSet) {
 
 function resetDraft(artifact: Artifact | null) {
   level.value = artifact ? String(artifact.level) : undefined;
-  substats.value = artifact?.substats.map(({ key, value }) => ({ key, value: String(value), id: nextSubstatId++ })) ?? [];
+  substats.value = artifact?.substats.map(({ key, value, pending }) => ({ key, value: String(value), pending, id: nextSubstatId++ })) ?? [];
   error.value = undefined;
   edited.value = false;
 }
@@ -49,7 +50,9 @@ function publishDraft() {
   edited.value = true;
   const result = validateArtifact({
     level: readNumber(level.value),
-    substats: substats.value.map(({ key, value }) => ({ key, value: readNumber(value) })),
+    substats: substats.value.map(({ key, value, pending }) => ({
+      key, value: readNumber(value), pending: beforeActivation.value ? pending : undefined,
+    })),
   });
   if ('error' in result) {
     error.value = result.error;
@@ -116,8 +119,9 @@ function removeSubstat(index: number) {
           @update:model-value="key => { row.key = key; publishDraft(); }" />
         <UInput inputmode="decimal" :model-value="row.value" :aria-label="`副词条 ${index + 1} 数值`"
           placeholder="数值" class="w-full" @update:model-value="value => { row.value = value; publishDraft(); }">
-          <template v-if="row.key !== undefined && Substats[row.key].percent" #trailing>
-            <span class="text-sm text-muted">%</span>
+          <template v-if="(row.pending && beforeActivation) || (row.key !== undefined && Substats[row.key].percent)" #trailing>
+            <span v-if="row.key !== undefined && Substats[row.key].percent" class="text-sm text-muted">%</span>
+            <span v-if="row.pending && beforeActivation" class="text-xs text-muted">待激活</span>
           </template>
         </UInput>
         <UButton size="xs" color="neutral" variant="ghost" :aria-label="`移除副词条 ${index + 1}`"
