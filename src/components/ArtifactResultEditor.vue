@@ -90,7 +90,7 @@ function removeSubstat(index: number) {
         </UButton>
       </div>
     </div>
-    <div class="grid grid-cols-2 gap-4">
+    <fieldset :disabled="recognizing" class="grid grid-cols-2 gap-4">
       <UFormField label="套装名" class="col-span-2">
         <USelectMenu :items="setOptions" :model-value="selection?.setName" placeholder="请选择套装"
           :search-input="{ placeholder: '搜索套装名' }" class="w-full" @update:model-value="selectSet" />
@@ -103,7 +103,7 @@ function removeSubstat(index: number) {
         <USelect :items="mainStats" :model-value="selection?.mainStat" :disabled="mainStats.length < 2"
           :placeholder="selection?.slot ? '请选择主词条' : '请先选择部位'" class="w-full" @update:model-value="selectMainStat" />
       </UFormField>
-    </div>
+    </fieldset>
     <fieldset :disabled="recognizing" class="mt-4 space-y-3">
       <UFormField label="强化等级">
         <UInput inputmode="numeric" :model-value="level" class="w-28"

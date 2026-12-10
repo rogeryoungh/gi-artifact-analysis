@@ -179,7 +179,13 @@ async function selectImage(file: File) {
       if (pendingImage) continue;
 
       console.log("OCR 结果", recognized);
-      const artifact = parseArtifact(recognized);
+      const parsed = parseArtifact(recognized);
+      fieldSelection.value = parsed.fields;
+      if ("error" in parsed) {
+        toast.add({ color: "error", title: "识别失败", description: parsed.error });
+        continue;
+      }
+      const { artifact } = parsed;
       console.log("配对结果", artifact);
       recognizedArtifact.value = artifact;
       result.value = artifact;
