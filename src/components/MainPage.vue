@@ -49,7 +49,7 @@ const scoredRows = computed(() => {
     const rule = matchingPresetRule(preset, slot, mainStat);
     if (!rule) continue;
     const { id, name, setName } = preset;
-    rows.push({ id, name, setName, score: calculateScoreDistribution(artifact, rule.weights) });
+    rows.push({ id, name, setName, score: calculateScoreDistribution(artifact, rule.weights, mainStat) });
   }
   return rows;
 });

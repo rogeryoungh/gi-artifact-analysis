@@ -1,8 +1,21 @@
-import { Substats, type Artifact } from "./Artifact";
+import { SubstatKey, Substats, type Artifact } from "./Artifact";
+import type { MainStatKey } from "./ArtifactFields";
 
 const POINT_SCALE = 7.8 / 1000;
 const ROLL_TIERS = [7, 8, 9, 10];
 const SINGLE_OUTCOME = new Uint32Array([1]);
+
+const mainStatSubstats: Partial<Record<MainStatKey, SubstatKey>> = {
+	hp: SubstatKey.HP,
+	atk: SubstatKey.ATK,
+	hpPercent: SubstatKey.HP_PERCENT,
+	atkPercent: SubstatKey.ATK_PERCENT,
+	defPercent: SubstatKey.DEF_PERCENT,
+	elementalMastery: SubstatKey.ELEMENTAL_MASTERY,
+	energyRecharge: SubstatKey.ENERGY_RECHARGE,
+	critRate: SubstatKey.CRIT_RATE,
+	critDamage: SubstatKey.CRIT_DMG,
+};
 
 export interface ScoreDistribution {
 	p20: number;
@@ -13,10 +26,13 @@ export interface ScoreDistribution {
 	outcomes: number;
 }
 
-export function calculateScoreDistribution({ level, substats }: Artifact, weights: readonly number[]): ScoreDistribution {
+export function calculateScoreDistribution(
+	{ level, substats }: Artifact,
+	weights: readonly number[],
+	mainStat?: MainStatKey,
+): ScoreDistribution {
 	let upgrades = Math.ceil((20 - level) / 4);
 	const present: number[] = [];
-	const missing: number[] = [];
 	let base = 0;
 	let presentKeys = 0;
 	for (const { key, value, pending } of substats) {
@@ -27,10 +43,6 @@ export function calculateScoreDistribution({ level, substats }: Artifact, weight
 		// The shown roll is guaranteed at +4 and consumes that upgrade.
 		if (pending) upgrades--;
 	}
-	for (let key = 0; key < Substats.length; key++) {
-		if (!(presentKeys & (1 << key))) missing.push(weights[key]);
-	}
-
 	const maxRollPoints = 10 * Math.max(...weights);
 	if (upgrades === 0 || maxRollPoints === 0) {
 		const score = base * POINT_SCALE;
@@ -39,6 +51,13 @@ export function calculateScoreDistribution({ level, substats }: Artifact, weight
 
 	const initialCount = present.length;
 	const unlocks = Math.min(4 - initialCount, upgrades);
+	const missing: number[] = [];
+	if (unlocks > 0) {
+		const excluded = mainStat === undefined ? undefined : mainStatSubstats[mainStat];
+		for (let key = 0; key < Substats.length; key++) {
+			if (key !== excluded && !(presentKeys & (1 << key))) missing.push(weights[key]);
+		}
+	}
 	const histogram = new Uint32Array(upgrades * maxRollPoints + 1);
 	const branch = new Uint32Array(histogram.length);
 	let outcomes = 0;
