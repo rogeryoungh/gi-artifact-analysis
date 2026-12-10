@@ -1,51 +1,44 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import ArtifactResultEditor from "./ArtifactResultEditor.vue";
-import CharacterPresetsPage from "./CharacterPresetsPage.vue";
-import ImageUploaderButton from "./ImageUploaderButton.vue";
-import { OcrService } from "../services/OcrService";
-import {
-  CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
-  type ChartData, type ChartOptions,
-} from "chart.js";
-import type { Artifact } from "../utils/Artifact";
-import type { ArtifactFieldSelection } from "../utils/ArtifactFields";
-import { parseArtifact } from "../utils/ArtifactParse";
-import { calculateScoreDistribution, scoreDistributionToCurve } from "../utils/ArtifactScore";
-import { loadPresetOverrides, resolveCharacterPresets } from "../utils/CharacterPresetStorage";
-import { matchingPresetRule } from "../utils/CharacterPresets";
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
+import ArtifactDropzone from './ArtifactDropzone.vue';
+import ArtifactResultEditor from './ArtifactResultEditor.vue';
+import ScoreChart from './ScoreChart.vue';
+import ScorePanel, { type ScoreRow } from './ScorePanel.vue';
+import { OcrService } from '../services/OcrService';
+import { Substats, type Artifact } from '../utils/Artifact';
+import type { ArtifactFieldSelection } from '../utils/ArtifactFields';
+import { parseArtifact } from '../utils/ArtifactParse';
+import { calculateScoreDistribution } from '../utils/ArtifactScore';
+import type { CharacterPreset } from '../utils/CharacterPresets';
+import { matchingPresetRule } from '../utils/CharacterPresets';
 
-Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
-
-const toast = useToast();
+const { presets } = defineProps<{ presets: readonly CharacterPreset[] }>();
 
 const ocrService = new OcrService();
-
-const presetOverrides = shallowRef(loadPresetOverrides());
-const presets = computed(() => resolveCharacterPresets(presetOverrides.value));
-const showPresets = ref(location.hash === "#presets");
-const updatePage = () => { showPresets.value = location.hash === "#presets"; };
-onMounted(() => window.addEventListener("hashchange", updatePage));
-onUnmounted(() => window.removeEventListener("hashchange", updatePage));
 
 let modelReady: Promise<void> | undefined;
 let pendingImage: File | undefined;
 const analyzing = ref(false);
+const loadingModel = ref(false);
+const imageUrl = ref<string | null>(null);
+const recognizeError = ref<string>();
 const result = shallowRef<Artifact | null>(null);
 const recognizedArtifact = shallowRef<Artifact | null>(null);
 const imageRevision = ref(0);
 const fieldSelection = shallowRef<ArtifactFieldSelection>();
+const editorOpen = ref(false);
 const selectedSlot = computed(() => fieldSelection.value?.slot);
 const selectedMainStat = computed(() => fieldSelection.value?.mainStat);
 const selectedSet = computed(() => fieldSelection.value?.setName);
 const chartPresetId = ref<string | null>(null);
-const scoredRows = computed(() => {
+
+const scoredRows = computed<ScoreRow[]>(() => {
   const artifact = result.value;
   if (!artifact) return [];
   const slot = selectedSlot.value;
   const mainStat = selectedMainStat.value;
-  const rows = [];
-  for (const preset of presets.value) {
+  const rows: ScoreRow[] = [];
+  for (const preset of presets) {
     const rule = matchingPresetRule(preset, slot, mainStat);
     if (!rule) continue;
     const { id, name, setName } = preset;
@@ -55,111 +48,47 @@ const scoredRows = computed(() => {
 });
 const scoreGroups = computed(() => {
   const setName = selectedSet.value;
-  type ScoreRow = (typeof scoredRows.value)[number];
   const matching: ScoreRow[] = [];
   const other: ScoreRow[] = [];
   for (const row of scoredRows.value) {
-    const group = row.setName === setName ? matching : other;
-    group.push(row);
+    (row.setName === setName ? matching : other).push(row);
   }
   const byP50 = (a: ScoreRow, b: ScoreRow) => b.score.p50 - a.score.p50;
   return [
-    { title: "套装适配", rows: matching.sort(byP50) },
-    { title: "散件适配", rows: other.sort(byP50) },
+    { title: '套装适配', rows: matching.sort(byP50) },
+    { title: '散件适配', rows: other.sort(byP50) },
   ];
 });
 const chartRow = computed(() => scoredRows.value.find(row => row.id === chartPresetId.value));
 
-const chartPanel = ref<HTMLDivElement | null>(null);
-const chartCanvas = ref<HTMLCanvasElement | null>(null);
-const chartData: ChartData<"line"> = {
-  labels: [],
-  datasets: [
-    {
-      label: "概率密度",
-      data: [],
-      yAxisID: 'y',
-      borderColor: "#4CAF50",
-      backgroundColor: "#4CAF50",
-      fill: false,
-      tension: 0.4
-    },
-    {
-      label: "累计概率",
-      data: [],
-      yAxisID: 'y1',
-      borderColor: "#FF9800",
-      backgroundColor: "#FF9800",
-      fill: false,
-      tension: 0.4
-    },
-  ],
-};
+// The chart follows the best-fitting preset until the user picks a row themselves.
+const chartPicked = ref(false);
+watch(scoreGroups, groups => {
+  if (chartPicked.value && (chartPresetId.value === null ||
+    groups.some(({ rows }) => rows.some(row => row.id === chartPresetId.value)))) return;
+  chartPicked.value = false;
+  chartPresetId.value = groups.find(({ rows }) => rows.length)?.rows[0]?.id ?? null;
+}, { immediate: true });
 
-const chartOptions: ChartOptions<"line"> = {
-  responsive: true,
-  maintainAspectRatio: false,
-  animation: false,
-  plugins: {
-    legend: {
-      display: true,
-      position: "top",
-    },
-  },
-  scales: {
-    x: {
-      title: {
-        display: true,
-        text: "词条分",
-      },
-    },
-    y: {
-      position: 'right',
-      title: {
-        display: true,
-        text: "概率密度",
-      },
-      grid: {
-        drawOnChartArea: false,
-      },
-    },
-    y1: {
-      position: 'left',
-      title: {
-        display: true,
-        text: "累计概率",
-      },
-    },
-  },
-};
-
-let chart: Chart<"line"> | undefined;
-watch(chartCanvas, (canvas, _, onCleanup) => {
-  if (!canvas) return;
-  chart = new Chart<"line">(canvas, { type: "line", data: chartData, options: chartOptions });
-  onCleanup(() => {
-    chart?.destroy();
-    chart = undefined;
-  });
-});
-
-watch(chartRow, row => {
-  if (!row) {
-    chartPresetId.value = null;
-    return;
-  }
-  const { labels, density, cumulative } = scoreDistributionToCurve(row.score);
-  chartData.labels = labels;
-  chartData.datasets[0].data = density;
-  chartData.datasets[1].data = cumulative;
-  chart?.update();
-});
-
-async function showChart(id: string) {
-  chartPresetId.value = id;
-  await nextTick();
-  chartPanel.value?.scrollIntoView({ block: "nearest" });
+function toggleChart(id: string) {
+  chartPicked.value = true;
+  chartPresetId.value = chartPresetId.value === id ? null : id;
 }
+
+function closeChart() {
+  chartPicked.value = true;
+  chartPresetId.value = null;
+}
+
+function setImage(file: File) {
+  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
+  imageUrl.value = URL.createObjectURL(file);
+  selectImage(file);
+}
+
+onUnmounted(() => {
+  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
+});
 
 async function selectImage(file: File) {
   imageRevision.value++;
@@ -167,7 +96,10 @@ async function selectImage(file: File) {
   fieldSelection.value = undefined;
   pendingImage = file;
   result.value = null;
+  recognizeError.value = undefined;
+  editorOpen.value = false;
   chartPresetId.value = null;
+  chartPicked.value = false;
   if (analyzing.value) return;
 
   analyzing.value = true;
@@ -175,26 +107,37 @@ async function selectImage(file: File) {
     const image = pendingImage;
     pendingImage = undefined;
     try {
-      await (modelReady ??= ocrService.init());
+      if (!modelReady) {
+        loadingModel.value = true;
+        modelReady = ocrService.init().catch(error => {
+          modelReady = undefined;
+          throw error;
+        });
+      }
+      await modelReady;
+      loadingModel.value = false;
       if (pendingImage) continue;
       const recognized = await ocrService.detectAndRecognize(image);
       if (pendingImage) continue;
 
-      console.log("OCR 结果", recognized);
+      console.log('OCR 结果', recognized);
       const parsed = parseArtifact(recognized);
       fieldSelection.value = parsed.fields;
-      if ("error" in parsed) {
-        toast.add({ color: "error", title: "识别失败", description: parsed.error });
+      if ('error' in parsed) {
+        recognizeError.value = parsed.error;
+        editorOpen.value = true;
         continue;
       }
-      const { artifact } = parsed;
-      console.log("配对结果", artifact);
-      recognizedArtifact.value = artifact;
-      result.value = artifact;
+      console.log('配对结果', parsed.artifact);
+      recognizedArtifact.value = parsed.artifact;
+      result.value = parsed.artifact;
     } catch (error) {
       if (!pendingImage) {
-        toast.add({ color: "error", title: "识别失败", description: (error as Error).message });
+        recognizeError.value = (error as Error).message;
+        editorOpen.value = true;
       }
+    } finally {
+      loadingModel.value = false;
     }
   }
   analyzing.value = false;
@@ -202,94 +145,62 @@ async function selectImage(file: File) {
 </script>
 
 <template>
-  <header class="shadow-md">
-    <div class="container mx-auto py-2 px-4 lg:px-20 flex items-center justify-between">
-      <div class="text-xl font-bold">圣遗物分析仪</div>
-      <nav aria-label="主导航" class="ml-6 mr-auto flex gap-2">
-        <UButton to="#analysis" :variant="showPresets ? 'ghost' : 'soft'" :aria-current="!showPresets ? 'page' : undefined">
-          截图分析
-        </UButton>
-        <UButton to="#presets" :variant="showPresets ? 'soft' : 'ghost'" :aria-current="showPresets ? 'page' : undefined">
-          角色预设
-        </UButton>
-      </nav>
-      <UButton variant="ghost" to="https://github.com/rogeryoungh/gi-artifact-analysis" target="_blank">
-        GitHub
-      </UButton>
-    </div>
-  </header>
-  <CharacterPresetsPage v-if="showPresets" v-model="presetOverrides" :presets="presets" />
-  <main v-show="!showPresets" class="container mx-auto px-4 lg:px-20 my-10">
-    <div class="flex flex-col lg:flex-row gap-4">
-      <div class="min-w-0 flex-3">
-        <UCard>
-          <template #header>
-            <h2 class="font-semibold">输入</h2>
-          </template>
-          <ImageUploaderButton class="h-80" :active="!showPresets" @update="selectImage" />
-          <p v-if="analyzing" class="mt-4 text-sm text-muted" role="status">正在识别…</p>
-          <ArtifactResultEditor v-if="imageRevision" :key="imageRevision" :recognized="recognizedArtifact"
-            :recognizing="analyzing" v-model="fieldSelection" class="mt-4" @change="result = $event" />
-        </UCard>
+  <main class="flex flex-1 flex-col">
+    <section v-if="!imageRevision" class="mx-auto flex w-full max-w-2xl flex-1 items-center px-6 py-16">
+      <ArtifactDropzone class="w-full" :active="true" :image-url="imageUrl" @update="setImage">
+        <div class="flex flex-col items-center gap-2 px-6 text-center">
+          <span class="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <UIcon name="i-lucide-image-plus" class="size-6" />
+          </span>
+          <span class="mt-1 text-base font-medium text-highlighted">粘贴截图，或点击选择图片</span>
+          <span class="flex items-center gap-1 text-sm text-muted">
+            <UKbd value="Ctrl" /><UKbd value="V" />，或直接拖入
+          </span>
+        </div>
+      </ArtifactDropzone>
+    </section>
+
+    <div v-else class="mx-auto w-full max-w-7xl px-6 py-8 lg:px-8">
+      <div class="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start gap-10">
+        <section>
+          <ArtifactDropzone :active="true" :image-url="imageUrl" @update="setImage" />
+
+            <p v-if="analyzing" role="status" class="mt-4 flex items-center gap-2 text-sm text-muted">
+              <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" />
+              {{ loadingModel ? '正在加载识别模型…' : '正在识别截图…' }}
+            </p>
+            <UAlert v-else-if="recognizeError && !result" color="error" variant="soft" icon="i-lucide-triangle-alert"
+              title="识别失败" :description="`${recognizeError}，请在下方手动填写。`" class="mt-4" />
+
+            <div v-if="result && !editorOpen" class="mt-4 flex items-start gap-3">
+              <ul class="flex flex-wrap gap-1.5" aria-label="识别结果">
+                <li>
+                  <UBadge color="neutral" variant="soft" size="lg">+{{ result.level }}</UBadge>
+                </li>
+                <li v-for="substat in result.substats" :key="substat.key">
+                  <UBadge color="primary" variant="soft" size="lg">
+                    {{ Substats[substat.key].shortName }} {{ substat.value }}{{ Substats[substat.key].percent ? '%' : '' }}
+                  </UBadge>
+                </li>
+              </ul>
+              <UButton class="ms-auto shrink-0" size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil"
+                @click="editorOpen = true">
+                修改
+              </UButton>
+            </div>
+
+            <ArtifactResultEditor v-show="editorOpen" :key="imageRevision" :recognized="recognizedArtifact"
+              :recognizing="analyzing" :closable="!!result" v-model="fieldSelection" @change="result = $event"
+              @close="editorOpen = false" />
+        </section>
+
+        <div class="space-y-8">
+          <ScorePanel :groups="scoreGroups" :selected-id="chartPresetId" :loading="analyzing" :ready="!!result"
+            :has-presets="presets.length > 0" @select="toggleChart" />
+          <ScoreChart v-if="chartRow" :key="chartRow.id" :name="chartRow.name" :score="chartRow.score"
+            @close="closeChart" />
+        </div>
       </div>
-      <UCard class="min-w-0 flex-3">
-        <template #header>
-          <h2 class="font-semibold">角色评分（+20 预估）</h2>
-        </template>
-        <div class="space-y-5">
-          <section v-for="group in scoreGroups" :key="group.title">
-            <h3 class="mb-3 text-sm font-semibold">{{ group.title }}</h3>
-            <table v-if="group.rows.length" class="w-full border-collapse text-sm" :aria-label="group.title">
-              <thead class="border-b border-default text-muted">
-                <tr>
-                  <th scope="col" class="pb-2 text-left font-medium">角色预设</th>
-                  <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 20 百分位">P20</th>
-                  <th scope="col" aria-sort="descending" class="pb-2 pl-3 text-right font-semibold text-primary" title="中位分">P50 ↓</th>
-                  <th scope="col" class="pb-2 pl-3 text-right font-medium" title="第 90 百分位">P90</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-default">
-                <tr v-for="{ id, name, score } in group.rows" :key="id">
-                  <th scope="row" class="break-all py-3 text-left font-medium">
-                    <UButton size="xs" :variant="chartPresetId === id ? 'soft' : 'ghost'"
-                      :aria-pressed="chartPresetId === id" class="-ml-2 max-w-full text-left" @click="showChart(id)">
-                      <span class="whitespace-normal break-all">{{ name }}</span>
-                    </UButton>
-                  </th>
-                  <td class="py-3 pl-3 text-right tabular-nums">{{ score.p20.toFixed(2) }}</td>
-                  <td class="py-3 pl-3 text-right font-semibold tabular-nums">{{ score.p50.toFixed(2) }}</td>
-                  <td class="py-3 pl-3 text-right tabular-nums">{{ score.p90.toFixed(2) }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="text-sm text-muted">无</p>
-          </section>
-        </div>
-        <div v-if="!presets.length" class="mt-5">
-          <p class="mb-3 text-sm text-muted">还没有角色预设。</p>
-          <UButton to="#presets" variant="soft">前往角色预设</UButton>
-        </div>
-      </UCard>
-
     </div>
-
-    <UCard v-if="chartRow" class="mt-4 min-h-30">
-      <template #header>
-        <div class="flex items-center justify-between gap-4">
-          <h2 class="font-semibold">{{ chartRow.name }} · 强化分布</h2>
-          <UButton color="neutral" variant="ghost" size="xs" @click="chartPresetId = null">收起图表</UButton>
-        </div>
-      </template>
-      <p class="py-2">让我们看看是哪个旅行者，又出了极品圣遗物呢 ✨</p>
-      <div ref="chartPanel" class="relative h-[28rem]">
-        <canvas ref="chartCanvas" role="img" aria-label="圣遗物分数的概率密度和累计概率"></canvas>
-      </div>
-    </UCard>
-
   </main>
-  <footer class="mt-8">
-    <div class="container mx-auto px-4 py-4 text-center text-sm text-muted">
-      © 2025 rogeryoungh
-    </div>
-  </footer>
 </template>

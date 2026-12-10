@@ -1,7 +1,7 @@
 import { SubstatKey, Substats, type Artifact } from "./Artifact";
 import type { MainStatKey } from "./ArtifactFields";
 
-const POINT_SCALE = 7.8 / 1000;
+export const POINT_SCALE = 7.8 / 1000;
 const ROLL_TIERS = [7, 8, 9, 10];
 const SINGLE_OUTCOME = new Uint32Array([1]);
 
