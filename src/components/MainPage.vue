@@ -12,7 +12,7 @@ import type { Artifact } from "../utils/Artifact";
 import type { ArtifactFieldSelection } from "../utils/ArtifactFields";
 import { parseArtifact } from "../utils/ArtifactParse";
 import { calculateScoreDistribution, scoreDistributionToCurve } from "../utils/ArtifactScore";
-import { loadCharacterPresets } from "../utils/CharacterPresets";
+import { loadCharacterPresets, matchingPresetRule } from "../utils/CharacterPresets";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
 
@@ -33,13 +33,23 @@ const result = shallowRef<Artifact | null>(null);
 const recognizedArtifact = shallowRef<Artifact | null>(null);
 const imageRevision = ref(0);
 const fieldSelection = shallowRef<ArtifactFieldSelection>();
+const selectedSlot = computed(() => fieldSelection.value?.slot);
+const selectedMainStat = computed(() => fieldSelection.value?.mainStat);
 const chartPresetId = ref<number | null>(null);
 const rows = computed(() => {
   const artifact = result.value;
-  if (!artifact) return presets.value.map(({ id, name }) => ({ id, name, score: null }));
-  return presets.value.map(({ id, name, weights }) => ({
-    id, name, score: calculateScoreDistribution(artifact, weights),
-  })).sort((a, b) => b.score.p50 - a.score.p50);
+  if (!artifact) return presets.value.map(({ id, name }) => ({ id, name, score: null, status: undefined }));
+  const slot = selectedSlot.value;
+  const mainStat = selectedMainStat.value;
+  return presets.value.map(preset => {
+    const rule = matchingPresetRule(preset, slot, mainStat);
+    const { id, name } = preset;
+    return {
+      id, name,
+      score: rule ? calculateScoreDistribution(artifact, rule.weights) : null,
+      status: rule ? undefined : slot && mainStat ? "无匹配筛选" : "待选部位和主词条",
+    };
+  }).sort((a, b) => (b.score?.p50 ?? -1) - (a.score?.p50 ?? -1));
 });
 const chartRow = computed(() => rows.value.find(row => row.id === chartPresetId.value));
 
@@ -214,13 +224,14 @@ async function selectImage(file: File) {
             </tr>
           </thead>
           <tbody class="divide-y divide-default">
-            <tr v-for="{ id, name, score } in rows" :key="id">
+            <tr v-for="{ id, name, score, status } in rows" :key="id">
               <th scope="row" class="break-all py-3 text-left font-medium">
                 <UButton v-if="score" size="xs" :variant="chartPresetId === id ? 'soft' : 'ghost'"
                   :aria-pressed="chartPresetId === id" class="-ml-2 max-w-full text-left" @click="showChart(id)">
                   <span class="whitespace-normal break-all">{{ name }}</span>
                 </UButton>
                 <template v-else>{{ name }}</template>
+                <span v-if="status" class="block text-xs font-normal text-muted">{{ status }}</span>
               </th>
               <td class="py-3 pl-3 text-right tabular-nums">{{ score?.p20.toFixed(2) ?? '—' }}</td>
               <td class="py-3 pl-3 text-right font-semibold tabular-nums">{{ score?.p50.toFixed(2) ?? '—' }}</td>

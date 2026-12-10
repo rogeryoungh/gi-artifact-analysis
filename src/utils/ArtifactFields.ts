@@ -41,6 +41,25 @@ export const ArtifactSlots = {
 
 export type ArtifactSlot = keyof typeof ArtifactSlots;
 
+export const ArtifactSlotOptions = (Object.keys(ArtifactSlots) as ArtifactSlot[]).map(value => ({
+	label: ArtifactSlots[value].label,
+	value,
+}));
+
+const mainStatItems = Object.fromEntries(ArtifactSlotOptions.map(({ value: slot }) => [
+	slot,
+	ArtifactSlots[slot].mainStats.map(value => ({ label: MainStatNames[value], value })),
+])) as Record<ArtifactSlot, { label: string; value: MainStatKey }[]>;
+
+export function mainStatOptions(slot?: ArtifactSlot) {
+	return slot ? mainStatItems[slot] : [];
+}
+
+export function mainStatForSlot(slot: ArtifactSlot, previous?: MainStatKey) {
+	const allowed: readonly MainStatKey[] = ArtifactSlots[slot].mainStats;
+	return allowed.length === 1 ? allowed[0] : previous && allowed.includes(previous) ? previous : undefined;
+}
+
 export interface ArtifactFieldSelection {
 	readonly setName?: ArtifactSetName;
 	readonly slot?: ArtifactSlot;

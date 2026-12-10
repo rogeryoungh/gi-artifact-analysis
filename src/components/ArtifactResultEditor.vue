@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { Substats, validateArtifact, type Artifact, type SubstatKey } from '../utils/Artifact';
-import { ArtifactSlots, MainStatNames, type ArtifactFieldSelection, type ArtifactSlot, type MainStatKey } from '../utils/ArtifactFields';
+import { ArtifactSlotOptions, mainStatForSlot, mainStatOptions, type ArtifactFieldSelection, type ArtifactSlot, type MainStatKey } from '../utils/ArtifactFields';
 import { ArtifactSetNames, type ArtifactSetName } from '../utils/ArtifactSets';
 
 const props = defineProps<{ recognized: Artifact | null; recognizing: boolean }>();
@@ -16,16 +16,10 @@ let nextSubstatId = 0;
 const substatOptions = Substats.map(({ shortName }, key) => ({ label: shortName, value: key as SubstatKey }));
 const unsetSet = '未选择';
 const setOptions: (ArtifactSetName | typeof unsetSet)[] = [unsetSet, ...ArtifactSetNames];
-const slots = (Object.keys(ArtifactSlots) as ArtifactSlot[]).map(value => ({ label: ArtifactSlots[value].label, value }));
-const mainStats = computed(() => selection.value?.slot
-  ? ArtifactSlots[selection.value.slot].mainStats.map(value => ({ label: MainStatNames[value], value }))
-  : []);
+const mainStats = computed(() => mainStatOptions(selection.value?.slot));
 
 function selectSlot(slot: ArtifactSlot) {
-  const allowed: readonly MainStatKey[] = ArtifactSlots[slot].mainStats;
-  const previous = selection.value?.mainStat;
-  const mainStat = allowed.length === 1 ? allowed[0] : previous && allowed.includes(previous) ? previous : undefined;
-  selection.value = { ...selection.value, slot, mainStat };
+  selection.value = { ...selection.value, slot, mainStat: mainStatForSlot(slot, selection.value?.mainStat) };
 }
 
 function selectMainStat(mainStat: MainStatKey) {
@@ -102,7 +96,7 @@ function removeSubstat(index: number) {
           :search-input="{ placeholder: '搜索套装名' }" class="w-full" @update:model-value="selectSet" />
       </UFormField>
       <UFormField label="部位">
-        <USelect :items="slots" :model-value="selection?.slot" placeholder="请选择部位" class="w-full"
+        <USelect :items="ArtifactSlotOptions" :model-value="selection?.slot" placeholder="请选择部位" class="w-full"
           @update:model-value="selectSlot" />
       </UFormField>
       <UFormField label="主词条">
