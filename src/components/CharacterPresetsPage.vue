@@ -5,9 +5,11 @@ import {
   ArtifactSlotOptions, ArtifactSlots, MainStatNames, mainStatOptions, type MainStatKey,
 } from '../utils/ArtifactFields';
 import { ArtifactSetNames, type ArtifactSetName } from '../utils/ArtifactSets';
-import { buildPresetRules, storeCharacterPresets, type CharacterPreset, type PresetRule } from '../utils/CharacterPresets';
+import { storePresetChange } from '../utils/CharacterPresetStorage';
+import { buildPresetRules, type CharacterPreset, type PresetConfig, type PresetOverrides, type PresetRule } from '../utils/CharacterPresets';
 
-const presets = defineModel<CharacterPreset[]>({ required: true });
+const { presets } = defineProps<{ presets: readonly CharacterPreset[] }>();
+const overrides = defineModel<PresetOverrides>({ required: true });
 const toast = useToast();
 const confirmingDelete = ref(false);
 interface RuleDraft {
@@ -25,7 +27,7 @@ const slotOptions = [
   { label: '花羽', value: 'flowerFeather' as const },
   ...ArtifactSlotOptions.filter(({ value }) => value !== 'flower' && value !== 'feather'),
 ];
-const draft = ref<{ id: number | null; name: string; setName: ArtifactSetName | typeof unsetSet; rules: RuleDraft[] }>({
+const draft = ref<{ id: string | null; name: string; setName: ArtifactSetName | typeof unsetSet; rules: RuleDraft[] }>({
   id: null, name: '', setName: unsetSet, rules: [makeRule('general')],
 });
 const activeRuleId = ref<number | null>(draft.value.rules[0].id);
@@ -62,7 +64,7 @@ function editPreset({ id, name, setName, rules }: CharacterPreset) {
   saveError.value = undefined;
 }
 
-const firstPreset = presets.value[0];
+const firstPreset = presets[0];
 if (firstPreset) editPreset(firstPreset);
 
 function addRule() {
@@ -108,14 +110,13 @@ function weightSummary(weights: number[]) {
   return labels.join(' · ') || '无非零权重';
 }
 
-function updatePresets(next: CharacterPreset[]) {
+function updatePreset(id: string, config: PresetConfig | null) {
   try {
-    storeCharacterPresets(next);
+    overrides.value = storePresetChange(overrides.value, id, config);
   } catch (error) {
     toast.add({ color: 'error', title: '无法保存角色预设', description: String(error) });
     return false;
   }
-  presets.value = next;
   return true;
 }
 
@@ -127,25 +128,21 @@ function savePreset() {
     saveError.value = ruleResult.error;
     return;
   }
-  const existingId = draft.value.id;
-  const id = existingId ?? presets.value.reduce((max, preset) => Math.max(max, preset.id), 0) + 1;
+  const id = draft.value.id ?? `user:${crypto.randomUUID()}`;
   const setName = draft.value.setName === unsetSet ? null : draft.value.setName;
-  const preset: CharacterPreset = { id, name, setName, rules: ruleResult.rules };
-  const next = existingId === null
-    ? [...presets.value, preset]
-    : presets.value.map(item => item.id === existingId ? preset : item);
+  const config: PresetConfig = { name, setName, rules: ruleResult.rules };
 
-  if (updatePresets(next)) {
-    editPreset(preset);
+  if (updatePreset(id, config)) {
+    editPreset({ id, ...config });
     toast.add({ color: 'success', title: '角色预设已保存' });
   }
 }
 
 function deletePreset() {
-  const next = presets.value.filter(item => item.id !== draft.value.id);
-  if (updatePresets(next)) {
+  const id = draft.value.id;
+  if (id !== null && updatePreset(id, null)) {
     confirmingDelete.value = false;
-    const first = next[0];
+    const first = presets.find(preset => preset.id !== id);
     if (first) editPreset(first);
     else createPreset();
   }

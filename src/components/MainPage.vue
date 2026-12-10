@@ -12,7 +12,8 @@ import type { Artifact } from "../utils/Artifact";
 import type { ArtifactFieldSelection } from "../utils/ArtifactFields";
 import { parseArtifact } from "../utils/ArtifactParse";
 import { calculateScoreDistribution, scoreDistributionToCurve } from "../utils/ArtifactScore";
-import { loadCharacterPresets, matchingPresetRule } from "../utils/CharacterPresets";
+import { loadPresetOverrides, resolveCharacterPresets } from "../utils/CharacterPresetStorage";
+import { matchingPresetRule } from "../utils/CharacterPresets";
 
 Chart.register(CategoryScale, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip);
 
@@ -20,7 +21,8 @@ const toast = useToast();
 
 const ocrService = new OcrService();
 
-const presets = shallowRef(loadCharacterPresets());
+const presetOverrides = shallowRef(loadPresetOverrides());
+const presets = computed(() => resolveCharacterPresets(presetOverrides.value));
 const showPresets = ref(location.hash === "#presets");
 const updatePage = () => { showPresets.value = location.hash === "#presets"; };
 onMounted(() => window.addEventListener("hashchange", updatePage));
@@ -36,7 +38,7 @@ const fieldSelection = shallowRef<ArtifactFieldSelection>();
 const selectedSlot = computed(() => fieldSelection.value?.slot);
 const selectedMainStat = computed(() => fieldSelection.value?.mainStat);
 const selectedSet = computed(() => fieldSelection.value?.setName);
-const chartPresetId = ref<number | null>(null);
+const chartPresetId = ref<string | null>(null);
 const scoredRows = computed(() => {
   const artifact = result.value;
   if (!artifact) return [];
@@ -153,7 +155,7 @@ watch(chartRow, row => {
   chart?.update();
 });
 
-async function showChart(id: number) {
+async function showChart(id: string) {
   chartPresetId.value = id;
   await nextTick();
   chartPanel.value?.scrollIntoView({ block: "nearest" });
@@ -216,7 +218,7 @@ async function selectImage(file: File) {
       </UButton>
     </div>
   </header>
-  <CharacterPresetsPage v-if="showPresets" v-model="presets" />
+  <CharacterPresetsPage v-if="showPresets" v-model="presetOverrides" :presets="presets" />
   <main v-show="!showPresets" class="container mx-auto px-4 lg:px-20 my-10">
     <div class="flex flex-col lg:flex-row gap-4">
       <div class="min-w-0 flex-3">

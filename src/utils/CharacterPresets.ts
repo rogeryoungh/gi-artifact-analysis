@@ -9,116 +9,41 @@ export interface PresetRule {
 
 type PresetRules = readonly [PresetRule, ...PresetRule[]];
 
-export interface CharacterPreset {
-  readonly id: number;
+export interface PresetConfig {
   readonly name: string;
   readonly setName: ArtifactSetName | null;
   readonly rules: PresetRules;
 }
 
-type StoredPreset = Omit<CharacterPreset, 'setName'> & Partial<Pick<CharacterPreset, 'setName'>>;
-type LegacyPreset = Pick<CharacterPreset, 'id' | 'name'> & Pick<PresetRule, 'weights'>;
-
-type MultiSlotPreset = Pick<CharacterPreset, 'id' | 'name'> & {
-  rules: readonly {
-    filters: readonly { slot: ArtifactSlot; mainStat: MainStatKey }[];
-    weights: PresetRule['weights'];
-  }[];
-};
-
-const STORAGE_KEY = 'artifact-analysis.character-presets.v4';
-const SINGLE_SLOT_STORAGE_KEY = 'artifact-analysis.character-presets.v3';
-const MULTI_SLOT_STORAGE_KEY = 'artifact-analysis.character-presets.v2';
-const LEGACY_STORAGE_KEY = 'artifact-analysis.character-presets.v1';
-const flowerFeatherSlots = ['flower', 'feather'] as const;
-
-const stockBuilds = [
-  {
-    id: 2, name: '刻晴', setName: '如雷的盛怒', sands: 'atkPercent', goblet: 'electroDamage',
-    weights: [0, 75, 0, 0, 0, 0, 100, 100, 75, 0],
-  },
-  {
-    id: 3, name: '那维莱特', setName: '逐影猎人', sands: 'hpPercent', goblet: 'hydroDamage',
-    weights: [0, 0, 0, 100, 0, 0, 100, 100, 0, 15],
-  },
-] as const;
-
-function upgradePreset({ id, name, rules, setName }: StoredPreset): CharacterPreset {
-  const stockBuild = stockBuilds.find(build => build.id === id && build.name === name);
-  const { slot, weights } = rules[0];
-  if (stockBuild && rules.length === 1 && slot === 'general' &&
-      weights.length === stockBuild.weights.length && weights.every((value, index) => value === stockBuild.weights[index])) {
-    rules = [
-      { slot: 'flowerFeather', mainStats: [], weights },
-      { slot: 'sands', mainStats: [stockBuild.sands], weights },
-      { slot: 'goblet', mainStats: [stockBuild.goblet], weights },
-      { slot: 'circlet', mainStats: ['critRate', 'critDamage'], weights },
-    ];
-  }
-  return { id, name, rules, setName: setName === undefined ? stockBuild?.setName ?? null : setName };
+export interface CharacterPreset extends PresetConfig {
+  readonly id: string;
 }
 
-function withGeneralRule({ id, name, weights }: LegacyPreset): CharacterPreset {
-  return upgradePreset({ id, name, rules: [{ slot: 'general', mainStats: [], weights }] });
-}
+// Missing entries use the catalog, null hides a catalog entry, and a config overrides it or adds a user preset.
+export type PresetOverrides = Readonly<Record<string, PresetConfig | null>>;
 
-function splitMultiSlotRules({ id, name, rules }: MultiSlotPreset): CharacterPreset {
-  const split: PresetRule[] = [];
-  for (const { filters, weights } of rules) {
-    if (!filters.length) {
-      split.push({ slot: 'general', mainStats: [], weights });
-      continue;
-    }
-    const bySlot = new Map<ArtifactSlot, MainStatKey[]>();
-    for (const { slot, mainStat } of filters) {
-      const stats = bySlot.get(slot);
-      if (stats) stats.push(mainStat);
-      else bySlot.set(slot, [mainStat]);
-    }
-    if (flowerFeatherSlots.every(slot => bySlot.has(slot))) {
-      split.push({ slot: 'flowerFeather', mainStats: [], weights });
-      for (const slot of flowerFeatherSlots) bySlot.delete(slot);
-    }
-    for (const [slot, mainStats] of bySlot) split.push({ slot, mainStats, weights });
-  }
-  return upgradePreset({ id, name, rules: split as [PresetRule, ...PresetRule[]] });
-}
-
-export function loadCharacterPresets(): CharacterPreset[] {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved !== null) {
-      const presets: unknown = JSON.parse(saved);
-      if (Array.isArray(presets)) return presets;
-    }
-    const singleSlot = localStorage.getItem(SINGLE_SLOT_STORAGE_KEY);
-    if (singleSlot !== null) {
-      const presets: unknown = JSON.parse(singleSlot);
-      if (Array.isArray(presets)) return presets.map(upgradePreset);
-    }
-    const multiSlot = localStorage.getItem(MULTI_SLOT_STORAGE_KEY);
-    if (multiSlot !== null) {
-      const presets: unknown = JSON.parse(multiSlot);
-      if (Array.isArray(presets)) return presets.map(splitMultiSlotRules);
-    }
-    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (legacy !== null) {
-      const presets: unknown = JSON.parse(legacy);
-      if (Array.isArray(presets)) return presets.map(withGeneralRule);
-    }
-  } catch (error) {
-    console.warn('无法读取已保存的角色预设', error);
-  }
-
+export function standardPresetRules(weights: readonly number[], sands: MainStatKey, goblet: MainStatKey): PresetRules {
   return [
-    withGeneralRule({ id: 1, name: '攻击力模型', weights: [0, 100, 0, 0, 0, 0, 100, 100, 0, 0] }),
-    ...stockBuilds.map(withGeneralRule),
+    { slot: 'flowerFeather', mainStats: [], weights },
+    { slot: 'sands', mainStats: [sands], weights },
+    { slot: 'goblet', mainStats: [goblet], weights },
+    { slot: 'circlet', mainStats: ['critRate', 'critDamage'], weights },
   ];
 }
 
-export function storeCharacterPresets(presets: CharacterPreset[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(presets));
+export function samePresetConfig(a: PresetConfig, b: PresetConfig) {
+  return a.name === b.name && a.setName === b.setName && a.rules.length === b.rules.length &&
+    a.rules.every((rule, i) => {
+      const other = b.rules[i];
+      return rule.slot === other.slot &&
+        rule.mainStats.length === other.mainStats.length &&
+        rule.mainStats.every((stat, index) => stat === other.mainStats[index]) &&
+        rule.weights.length === other.weights.length &&
+        rule.weights.every((weight, index) => weight === other.weights[index]);
+    });
 }
+
+const flowerFeatherSlots = ['flower', 'feather'] as const;
 
 interface DraftRule {
   readonly slot?: PresetRule['slot'];
