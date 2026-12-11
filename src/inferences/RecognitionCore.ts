@@ -1,4 +1,4 @@
-import { InferenceSession, Tensor } from "onnxruntime-web";
+import { InferenceSession, Tensor } from "onnxruntime-web/wasm";
 import { setWasmPath } from "./Common";
 
 // PaddlePaddle/PP-OCRv6_tiny_rec_onnx @ 2612ab37152ae0a677521bae4e1e3d4fb4cf7c30
