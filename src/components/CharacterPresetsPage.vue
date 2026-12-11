@@ -95,10 +95,10 @@ function save() {
   <main class="mx-auto w-full max-w-7xl px-6 py-8 lg:px-8">
     <h1 class="mb-6 text-2xl font-semibold tracking-tight text-highlighted">角色预设</h1>
     <div class="grid grid-cols-[16rem_minmax(0,1fr)] items-start gap-10">
-      <aside class="sticky top-20 grid grid-cols-[1fr_auto] items-center gap-2">
+      <aside class="sticky top-20 grid max-h-[calc(100dvh-10rem)] grid-cols-[1fr_auto] grid-rows-[auto_minmax(0,1fr)] items-center gap-2">
         <h2 class="text-sm font-semibold text-highlighted">预设列表</h2>
         <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-plus" @click="guard(() => edit())">新建</UButton>
-        <ul v-if="presets.length" class="col-span-2 space-y-0.5">
+        <ul v-if="presets.length" class="col-span-2 space-y-0.5 self-stretch overflow-y-auto overscroll-y-contain">
           <li v-for="preset in presets" :key="preset.id">
             <button type="button" :aria-pressed="draft.id === preset.id" @click="guard(() => edit(preset))"
               class="flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors aria-[pressed=false]:hover:bg-elevated aria-pressed:bg-primary/10">
