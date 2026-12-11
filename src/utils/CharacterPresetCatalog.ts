@@ -1,17 +1,15 @@
 import { SubstatKey, Substats } from './Artifact';
-import type { ArtifactSetName } from './ArtifactSets';
 import type { MainStatKey } from './ArtifactFields';
+import { defaultPresetInputs, type PresetInput, type StatWeights } from './CharacterPresetDefaults';
 import type { CharacterPreset, PresetRule } from './CharacterPresets';
 
 const doubleCrit = { CRIT_RATE: 100, CRIT_DMG: 100 };
-type Weights = Partial<Record<keyof typeof SubstatKey, number>>;
 // Guides inform set and stat choices. These per-roll weights are editable defaults, not stat caps or a damage formula.
-const weights = (values: Weights) => Substats.map((_, index) => values[SubstatKey[index] as keyof typeof SubstatKey] ?? 0);
+const weights = (values: StatWeights) => Substats.map((_, index) => values[SubstatKey[index] as keyof typeof SubstatKey] ?? 0);
 
-function build(id: string, name: string, setName: ArtifactSetName, values: Weights,
-  sands: MainStatKey[], goblet: MainStatKey[], circlet: MainStatKey[] = ['critRate', 'critDamage']): CharacterPreset {
+function build(...[id, name, setName, values, sands, goblet, circlet = ['critRate', 'critDamage']]: PresetInput): CharacterPreset {
   const sharedWeights = weights(values);
-  const rule = (slot: PresetRule['slot'], mainStats: MainStatKey[]) => ({ slot, mainStats, weights: sharedWeights });
+  const rule = (slot: PresetRule['slot'], mainStats: readonly MainStatKey[]) => ({ slot, mainStats, weights: sharedWeights });
   return { id, name, setName, rules: [rule('flowerFeather', []), rule('sands', sands), rule('goblet', goblet), rule('circlet', circlet)] };
 }
 
@@ -51,4 +49,5 @@ export const CharacterPresetCatalog: readonly CharacterPreset[] = [
   // https://keqingmains.com/q/mavuika-quickguide/#Artifact_Stats
   build('mavuika:codex-vape-melt', '玛薇卡', '黑曜秘典', { CRIT_RATE: 75, CRIT_DMG: 100, ELEMENTAL_MASTERY: 85, ATK_PERCENT: 65, ATK: 25 },
     ['atkPercent', 'elementalMastery'], ['pyroDamage']),
+  ...defaultPresetInputs.map(input => build(...input)),
 ];
