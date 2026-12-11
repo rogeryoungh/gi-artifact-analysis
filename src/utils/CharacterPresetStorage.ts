@@ -3,7 +3,6 @@ import { samePresetConfig, type CharacterPreset, type PresetConfig, type PresetO
 
 const STORAGE_KEY = 'artifact-analysis.character-preset-overrides.v1';
 const catalogById = new Map(CharacterPresetCatalog.map(preset => [preset.id, preset]));
-
 export function resolveCharacterPresets(overrides: PresetOverrides): CharacterPreset[] {
   const presets: CharacterPreset[] = [];
   for (const preset of CharacterPresetCatalog) {
@@ -15,17 +14,15 @@ export function resolveCharacterPresets(overrides: PresetOverrides): CharacterPr
   }
   return presets;
 }
-
 export function loadPresetOverrides(): PresetOverrides {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     return saved === null ? {} : JSON.parse(saved);
   } catch (error) {
     console.warn('无法读取已保存的角色预设', error);
+    return {};
   }
-  return {};
 }
-
 export function storePresetChange(overrides: PresetOverrides, id: string, config: PresetConfig | null): PresetOverrides {
   const next = { ...overrides };
   const builtin = catalogById.get(id);

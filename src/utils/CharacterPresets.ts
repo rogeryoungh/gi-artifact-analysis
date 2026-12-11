@@ -2,91 +2,62 @@ import { ArtifactSlots, MainStatNames, type ArtifactSlot, type MainStatKey } fro
 import type { ArtifactSetName } from './ArtifactSets';
 
 export interface PresetRule {
-  readonly slot: ArtifactSlot | 'general' | 'flowerFeather';
+  readonly slot: Exclude<ArtifactSlot, 'flower' | 'feather'> | 'general' | 'flowerFeather';
   readonly mainStats: readonly MainStatKey[];
   readonly weights: readonly number[];
 }
-
-type PresetRules = readonly [PresetRule, ...PresetRule[]];
-
 export interface PresetConfig {
   readonly name: string;
   readonly setName: ArtifactSetName | null;
-  readonly rules: PresetRules;
+  readonly rules: readonly [PresetRule, ...PresetRule[]];
 }
-
-export interface CharacterPreset extends PresetConfig {
-  readonly id: string;
-}
+export interface CharacterPreset extends PresetConfig { readonly id: string }
 
 // Missing entries use the catalog, null hides a catalog entry, and a config overrides it or adds a user preset.
 export type PresetOverrides = Readonly<Record<string, PresetConfig | null>>;
+type DraftRule = Omit<PresetRule, 'slot'> & { readonly slot?: PresetRule['slot'] };
+type DraftConfig = Omit<PresetConfig, 'rules'> & { readonly rules: readonly DraftRule[] };
 
-export function standardPresetRules(
-  weights: readonly number[],
-  { sands, goblet, circlet = ['critRate', 'critDamage'] }: {
-    sands: readonly MainStatKey[];
-    goblet: readonly MainStatKey[];
-    circlet?: readonly MainStatKey[];
-  },
-): PresetRules {
-  return [
-    { slot: 'flowerFeather', mainStats: [], weights },
-    { slot: 'sands', mainStats: sands, weights },
-    { slot: 'goblet', mainStats: goblet, weights },
-    { slot: 'circlet', mainStats: circlet, weights },
-  ];
+function sameItems<T>(a: readonly T[], b: readonly T[]) {
+  return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-export function samePresetConfig(a: PresetConfig, b: PresetConfig) {
-  return a.name === b.name && a.setName === b.setName && a.rules.length === b.rules.length &&
+export function samePresetConfig(a: DraftConfig, b: PresetConfig) {
+  return a.name.trim() === b.name && a.setName === b.setName && a.rules.length === b.rules.length &&
     a.rules.every((rule, i) => {
       const other = b.rules[i];
-      return rule.slot === other.slot &&
-        rule.mainStats.length === other.mainStats.length &&
-        rule.mainStats.every((stat, index) => stat === other.mainStats[index]) &&
-        rule.weights.length === other.weights.length &&
-        rule.weights.every((weight, index) => weight === other.weights[index]);
+      return rule.slot === other.slot && sameItems(rule.mainStats, other.mainStats) && sameItems(rule.weights, other.weights);
     });
 }
 
-const flowerFeatherSlots = ['flower', 'feather'] as const;
-
-interface DraftRule {
-  readonly slot?: PresetRule['slot'];
-  readonly mainStats: PresetRule['mainStats'];
-  readonly weights: PresetRule['weights'];
-}
-
-export function buildPresetRules(draft: readonly DraftRule[]): { rules: PresetRules } | { error: string } {
-  if (!draft.length) return { error: '至少需要一个权重组' };
-
+export function validatePreset({ name, setName, rules: draft }: DraftConfig): PresetConfig | string {
+  name = name.trim();
+  if (!name) return '请输入预设名称';
   const used = new Set<string>();
-  const rules: PresetRule[] = [];
+  let rules: [PresetRule, ...PresetRule[]] | undefined;
   for (const { slot, mainStats, weights } of draft) {
-    const group = `权重组 ${rules.length + 1}`;
-    if (!slot) return { error: `${group}：请选择部位。` };
-    if (slot === 'general') {
-      if (draft.length > 1) return { error: `${group}：通用权重不能与指定部位的权重组同时使用。` };
-      rules.push({ slot, mainStats: [], weights: weights.slice() });
-      continue;
-    }
-
-    const slots = slot === 'flowerFeather' ? flowerFeatherSlots : [slot];
-    for (const artifactSlot of slots) {
-      const allowed: readonly MainStatKey[] = ArtifactSlots[artifactSlot].mainStats;
-      const stats = slot === 'flowerFeather' ? allowed : mainStats;
-      if (!stats.length) return { error: `${group}：请选择至少一个主词条。` };
-      for (const mainStat of stats) {
-        if (!allowed.includes(mainStat)) return { error: `${group}：主词条不适用于所选部位。` };
-        const key = `${artifactSlot}:${mainStat}`;
-        if (used.has(key)) return { error: `「${ArtifactSlots[artifactSlot].label} · ${MainStatNames[mainStat]}」重复，每个组合只能配置一次。` };
+    const group = `权重组 ${(rules?.length ?? 0) + 1}`;
+    if (!slot) return `${group}：请选择部位。`;
+    const filtered = slot !== 'general' && slot !== 'flowerFeather';
+    if (slot === 'general' && draft.length > 1) return `${group}：通用权重不能与指定部位的权重组同时使用。`;
+    if (slot !== 'general') {
+      // 花羽 is indivisible; its first overlapping combination is always the flower.
+      const { label, mainStats: allowed }: { label: string; mainStats: readonly MainStatKey[] } =
+        ArtifactSlots[slot === 'flowerFeather' ? 'flower' : slot];
+      const stats = filtered ? mainStats : allowed;
+      if (!stats.length) return `${group}：请选择至少一个主词条。`;
+      for (const stat of stats) {
+        if (!allowed.includes(stat)) return `${group}：主词条不适用于所选部位。`;
+        const key = `${slot}:${stat}`;
+        if (used.has(key)) return `「${label} · ${MainStatNames[stat]}」重复，每个组合只能配置一次。`;
         used.add(key);
       }
     }
-    rules.push({ slot, mainStats: slot === 'flowerFeather' ? [] : mainStats.slice(), weights: weights.slice() });
+    const rule = { slot, mainStats: filtered ? mainStats : [], weights };
+    if (rules) rules.push(rule);
+    else rules = [rule];
   }
-  return { rules: rules as [PresetRule, ...PresetRule[]] };
+  return rules ? { name, setName, rules } : '至少需要一个权重组';
 }
 
 export function matchingPresetRule({ rules }: CharacterPreset, slot?: ArtifactSlot, mainStat?: MainStatKey) {

@@ -1,345 +1,180 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef, toRaw } from 'vue';
 import { Substats } from '../utils/Artifact';
-import {
-  ArtifactSlotOptions, ArtifactSlots, MainStatNames, mainStatOptions, type MainStatKey,
-} from '../utils/ArtifactFields';
-import { ArtifactSetNames, type ArtifactSetName } from '../utils/ArtifactSets';
+import { ArtifactSlots, MainStatNames, mainStatOptions } from '../utils/ArtifactFields';
+import { ArtifactSetNames } from '../utils/ArtifactSets';
 import { storePresetChange } from '../utils/CharacterPresetStorage';
-import {
-  buildPresetRules, samePresetConfig,
-  type CharacterPreset, type PresetConfig, type PresetOverrides, type PresetRule,
-} from '../utils/CharacterPresets';
+import { samePresetConfig, validatePreset, type CharacterPreset, type PresetConfig, type PresetOverrides, type PresetRule } from '../utils/CharacterPresets';
 
 const { presets } = defineProps<{ presets: readonly CharacterPreset[] }>();
 const overrides = defineModel<PresetOverrides>({ required: true });
 const toast = useToast();
-const confirmingDelete = ref(false);
-const confirmingDiscard = ref(false);
-let pendingAction: (() => void) | undefined;
-interface RuleDraft {
-  id: number;
-  slot?: PresetRule['slot'];
-  mainStats: MainStatKey[];
-  weights: number[];
-}
-
-let nextDraftId = 0;
 const unsetSet = '不设套装';
-const setOptions: (ArtifactSetName | typeof unsetSet)[] = [unsetSet, ...ArtifactSetNames];
-const slotOptions = [
-  { label: '通用（不限部位）', value: 'general' as const },
-  { label: '花羽', value: 'flowerFeather' as const },
-  ...ArtifactSlotOptions.filter(({ value }) => value !== 'flower' && value !== 'feather'),
-];
-const draft = ref<{ id: string | null; name: string; setName: ArtifactSetName | typeof unsetSet; rules: RuleDraft[] }>({
-  id: null, name: '', setName: unsetSet, rules: [makeRule('general')],
+const setOptions = [unsetSet as typeof unsetSet, ...ArtifactSetNames];
+const clearWeights = '全部清零';
+const slotLabels = {
+  general: '通用（不限部位）', flowerFeather: '花羽',
+  sands: ArtifactSlots.sands.label, goblet: ArtifactSlots.goblet.label, circlet: ArtifactSlots.circlet.label,
+};
+const slotOptions = (Object.keys(slotLabels) as PresetRule['slot'][]).map(value => ({ label: slotLabels[value], value }));
+const empty: PresetConfig & { id: null } = {
+  id: null, name: '', setName: null, rules: [{ slot: 'general', mainStats: [], weights: Substats.map(() => 0) }],
+};
+const ruleDraft = (source?: PresetRule) => ({
+  slot: source?.slot, mainStats: source?.mainStats.slice() ?? [], weights: (source ?? empty.rules[0]).weights.slice(),
 });
-const saved = ref<PresetConfig | null>(null);
-const activeRuleId = ref<number | null>(draft.value.rules[0].id);
-const activeRule = computed(() => draft.value.rules.find(rule => rule.id === activeRuleId.value));
-const activeSlotOptions = computed(() => {
-  const slot = activeRule.value?.slot;
-  // Keep an existing single flower/feather rule editable without offering it for new rules.
-  return slot === 'flower' || slot === 'feather'
-    ? [...slotOptions, { label: `${ArtifactSlots[slot].label}（旧预设）`, value: slot }]
-    : slotOptions;
-});
-const activeMainStatOptions = computed(() => ruleMainStatOptions(activeRule.value?.slot));
-const saveError = ref<string>();
+const presetDraft = (preset: CharacterPreset | typeof empty = empty) => ({ ...preset, rules: preset.rules.map(ruleDraft) });
+const draft = ref(presetDraft(presets[0]));
+const saved = computed(() => presets.find(({ id }) => id === draft.value.id));
+const dirty = computed(() => !samePresetConfig(draft.value, saved.value ?? empty));
+const active = ref(draft.value.rules.length === 1 ? 0 : -1);
+const rule = computed(() => draft.value.rules[active.value]);
+const error = ref<string>();
+const confirmation = shallowRef<(() => void) | 'delete'>();
+const deleting = computed(() => confirmation.value === 'delete');
+const statsFor = (slot?: PresetRule['slot']) => mainStatOptions(slot === 'general' || slot === 'flowerFeather' ? undefined : slot);
+const statOptions = computed(() => statsFor(rule.value?.slot));
 
-const draftConfig = computed<PresetConfig>(() => {
-  const [first, ...rest] = draft.value.rules;
-  const rule = ({ slot, mainStats, weights }: RuleDraft): PresetRule => ({ slot: slot!, mainStats, weights });
-  return {
-    name: draft.value.name.trim(),
-    setName: draft.value.setName === unsetSet ? null : draft.value.setName,
-    rules: [rule(first), ...rest.map(rule)],
-  };
-});
-const dirty = computed(() => {
-  if (saved.value) return !samePresetConfig(draftConfig.value, saved.value);
-  const { name, setName, rules } = draft.value;
-  return name.trim() !== '' || setName !== unsetSet || rules.length > 1 ||
-    rules.some(rule => rule.slot !== 'general' || rule.weights.some(weight => weight !== 0));
-});
-
-function makeRule(slot?: PresetRule['slot'], source?: PresetRule): RuleDraft {
-  return {
-    id: nextDraftId++,
-    slot,
-    mainStats: source?.mainStats.slice() ?? [],
-    weights: source?.weights.slice() ?? new Array<number>(Substats.length).fill(0),
-  };
+function edit(preset?: CharacterPreset) {
+  draft.value = presetDraft(preset);
+  active.value = draft.value.rules.length === 1 ? 0 : -1;
+  error.value = undefined;
 }
-
-function createPreset() {
-  const rule = makeRule('general');
-  draft.value = { id: null, name: '', setName: unsetSet, rules: [rule] };
-  saved.value = null;
-  activeRuleId.value = rule.id;
-  saveError.value = undefined;
+function confirm() {
+  const action = confirmation.value;
+  if (action === 'delete' && persist(null) === false) return;
+  confirmation.value = undefined;
+  if (typeof action === 'function') action();
 }
-
-function editPreset({ id, name, setName, rules }: CharacterPreset) {
-  draft.value = { id, name, setName: setName ?? unsetSet, rules: rules.map(rule => makeRule(rule.slot, rule)) };
-  saved.value = { name, setName, rules };
-  activeRuleId.value = rules.length === 1 ? draft.value.rules[0].id : null;
-  saveError.value = undefined;
-}
-
-const firstPreset = presets[0];
-if (firstPreset) editPreset(firstPreset);
-
-// Switching presets would silently drop unsaved edits.
 function guard(action: () => void) {
-  if (!dirty.value) {
-    action();
-    return;
-  }
-  pendingAction = action;
-  confirmingDiscard.value = true;
+  if (dirty.value) confirmation.value = action;
+  else action();
 }
-
 defineExpose({ guard });
-
-function confirmDiscard() {
-  confirmingDiscard.value = false;
-  const action = pendingAction;
-  pendingAction = undefined;
-  action?.();
+function changeRules(add: boolean) {
+  if (add) active.value = draft.value.rules.push(ruleDraft()) - 1;
+  else { draft.value.rules.splice(active.value, 1); active.value = 0; }
+  error.value = undefined;
 }
-
-function revertDraft() {
-  if (draft.value.id !== null && saved.value) editPreset({ id: draft.value.id, ...saved.value });
+function selectSlot(slot: PresetRule['slot']) {
+  const current = rule.value!;
+  current.slot = slot;
+  const stats = statsFor(slot);
+  current.mainStats = current.mainStats.filter(stat => stats.some(({ value }) => value === stat));
+  error.value = undefined;
 }
-
-function addRule() {
-  const rule = makeRule();
-  draft.value.rules.push(rule);
-  activeRuleId.value = rule.id;
-  saveError.value = undefined;
+function ruleSummary({ slot, mainStats }: ReturnType<typeof ruleDraft>) {
+  const label = slot ? slotLabels[slot] : '待选部位';
+  return statsFor(slot).length ? `${label} · ${mainStats.map(stat => MainStatNames[stat]).join(' / ') || '待选主词条'}` : label;
 }
-
-function removeRule(rule: RuleDraft) {
-  draft.value.rules = draft.value.rules.filter(item => item.id !== rule.id);
-  activeRuleId.value = draft.value.rules[0].id;
-  saveError.value = undefined;
-}
-
-function ruleMainStatOptions(slot?: PresetRule['slot']) {
-  return mainStatOptions(slot === 'general' || slot === 'flowerFeather' ? undefined : slot);
-}
-
-function selectRuleSlot(rule: RuleDraft, slot: PresetRule['slot']) {
-  const stats = ruleMainStatOptions(slot);
-  rule.slot = slot;
-  rule.mainStats = stats.length === 1
-    ? [stats[0].value]
-    : rule.mainStats.filter(stat => stats.some(({ value }) => value === stat));
-  saveError.value = undefined;
-}
-
-function clearWeights() {
-  activeRule.value?.weights.fill(0);
-}
-
-function ruleSummary({ slot, mainStats }: RuleDraft) {
-  if (!slot) return '待选部位';
-  if (slot === 'general') return '通用（不限部位）';
-  if (slot === 'flowerFeather') return '花羽';
-  const { label, mainStats: allowed } = ArtifactSlots[slot];
-  if (allowed.length === 1) return label;
-  return `${label} · ${mainStats.map(stat => MainStatNames[stat]).join(' / ') || '待选主词条'}`;
-}
-
 function weightSummary(weights: number[]) {
-  const labels: string[] = [];
+  let summary = '';
   for (let i = 0; i < weights.length; i++) {
-    if (weights[i] !== 0) labels.push(`${Substats[i].shortName} ${weights[i]}`);
+    if (weights[i] !== 0) summary += `${summary ? ' · ' : ''}${Substats[i].shortName} ${weights[i]}`;
   }
-  return labels.join(' · ') || '无非零权重';
+  return summary || '无非零权重';
 }
-
-function updatePreset(id: string, config: PresetConfig | null) {
-  try {
-    overrides.value = storePresetChange(overrides.value, id, config);
-  } catch (error) {
-    toast.add({ color: 'error', title: '无法保存角色预设', description: String(error) });
+function persist(config: PresetConfig | null) {
+  const id = draft.value.id ?? `user:${crypto.randomUUID()}`;
+  try { overrides.value = storePresetChange(overrides.value, id, config); }
+  catch (cause) {
+    toast.add({ color: 'error', title: '无法保存角色预设', description: String(cause) });
     return false;
   }
-  return true;
+  edit(config ? { id, ...config } : presets.find(preset => preset.id !== id));
+  if (config) toast.add({ color: 'success', title: '角色预设已保存' });
 }
-
-function savePreset() {
-  const name = draft.value.name.trim();
-  if (!name) return;
-  const ruleResult = buildPresetRules(draft.value.rules);
-  if ('error' in ruleResult) {
-    saveError.value = ruleResult.error;
-    return;
-  }
-  const id = draft.value.id ?? `user:${crypto.randomUUID()}`;
-  const setName = draft.value.setName === unsetSet ? null : draft.value.setName;
-  const config: PresetConfig = { name, setName, rules: ruleResult.rules };
-
-  if (updatePreset(id, config)) {
-    editPreset({ id, ...config });
-    toast.add({ color: 'success', title: '角色预设已保存' });
-  }
-}
-
-function deletePreset() {
-  const id = draft.value.id;
-  if (id !== null && updatePreset(id, null)) {
-    confirmingDelete.value = false;
-    const first = presets.find(preset => preset.id !== id);
-    if (first) editPreset(first);
-    else createPreset();
-  }
+function save() {
+  const config = validatePreset(toRaw(draft.value));
+  if (typeof config === 'string') error.value = config;
+  else persist(config);
 }
 </script>
 
 <template>
   <main class="mx-auto w-full max-w-7xl px-6 py-8 lg:px-8">
-    <header class="mb-6">
-      <h1 class="text-2xl font-semibold tracking-tight text-highlighted">角色预设</h1>
-    </header>
-
+    <h1 class="mb-6 text-2xl font-semibold tracking-tight text-highlighted">角色预设</h1>
     <div class="grid grid-cols-[16rem_minmax(0,1fr)] items-start gap-10">
-      <aside class="sticky top-20">
-        <div class="mb-2 flex items-center justify-between gap-2">
-          <h2 class="text-sm font-semibold text-highlighted">预设列表</h2>
-          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-plus" @click="guard(createPreset)">
-            新建
-          </UButton>
-        </div>
-        <ul v-if="presets.length" class="space-y-0.5">
+      <aside class="sticky top-20 grid grid-cols-[1fr_auto] items-center gap-2">
+        <h2 class="text-sm font-semibold text-highlighted">预设列表</h2>
+        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-plus" @click="guard(() => edit())">新建</UButton>
+        <ul v-if="presets.length" class="col-span-2 space-y-0.5">
           <li v-for="preset in presets" :key="preset.id">
-            <button type="button" :aria-pressed="draft.id === preset.id"
-              class="flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors"
-              :class="draft.id === preset.id ? 'bg-primary/10' : 'hover:bg-elevated'"
-              @click="guard(() => editPreset(preset))">
-              <span class="truncate text-sm font-medium" :class="draft.id === preset.id ? 'text-primary' : 'text-highlighted'">
-                {{ preset.name }}
-              </span>
+            <button type="button" :aria-pressed="draft.id === preset.id" @click="guard(() => edit(preset))"
+              class="flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors aria-[pressed=false]:hover:bg-elevated aria-pressed:bg-primary/10">
+              <span class="truncate text-sm font-medium" :class="draft.id === preset.id ? 'text-primary' : 'text-highlighted'">{{ preset.name }}</span>
               <span class="truncate text-xs" :class="draft.id === preset.id ? 'text-primary/80' : 'text-dimmed'">
                 {{ preset.setName ?? '不限套装' }} · {{ preset.rules.length }} 个权重组
               </span>
             </button>
           </li>
         </ul>
-        <p v-else class="px-3 py-6 text-center text-sm text-muted">还没有角色预设</p>
+        <p v-else class="col-span-2 px-3 py-6 text-center text-sm text-muted">还没有角色预设</p>
       </aside>
-
       <section>
         <header class="mb-5 flex items-center gap-2">
           <h2 class="text-sm font-semibold text-highlighted">{{ draft.id === null ? '新建角色预设' : '编辑角色预设' }}</h2>
           <UBadge v-if="dirty" color="warning" variant="subtle" size="sm">未保存</UBadge>
-          <UButton v-if="dirty && saved" class="ms-auto" size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2"
-            @click="revertDraft">
-            还原
-          </UButton>
+          <UButton v-if="dirty && saved" class="ms-auto" size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" @click="edit(saved)">还原</UButton>
         </header>
-
-        <form class="space-y-6" @submit.prevent="savePreset">
+        <form class="space-y-6" @submit.prevent="save">
           <div class="grid grid-cols-2 gap-4">
-            <UFormField label="预设名称" required>
-              <UInput v-model="draft.name" required placeholder="例如：刻晴 · 激化" class="w-full" />
-            </UFormField>
+            <UFormField label="预设名称" required><UInput v-model="draft.name" required placeholder="例如：刻晴 · 激化" class="w-full" /></UFormField>
             <UFormField label="偏好套装">
-              <USelectMenu v-model="draft.setName" :items="setOptions" :search-input="{ placeholder: '搜索套装名' }"
-                class="w-full" />
+              <USelectMenu :model-value="draft.setName ?? unsetSet" :items="setOptions" class="w-full" :search-input="{ placeholder: '搜索套装名' }"
+                @update:model-value="draft.setName = $event === unsetSet ? null : $event" />
             </UFormField>
           </div>
-
-          <section aria-labelledby="preset-rule-list">
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <h3 id="preset-rule-list" class="text-sm font-medium text-highlighted">权重组</h3>
-              <UButton size="xs" variant="soft" icon="i-lucide-plus" @click="addRule">添加权重组</UButton>
-            </div>
-            <ul class="space-y-2">
-              <li v-for="(rule, index) in draft.rules" :key="rule.id">
-                <button type="button" :aria-pressed="activeRuleId === rule.id"
-                  class="flex w-full cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 rounded-md px-3 py-2 text-left transition-colors"
-                  :class="activeRuleId === rule.id ? 'bg-primary/5' : 'hover:bg-elevated'"
-                  @click="activeRuleId = activeRuleId === rule.id ? null : rule.id">
-                  <span class="text-sm font-medium" :class="activeRuleId === rule.id ? 'text-primary' : 'text-highlighted'">
-                    {{ index + 1 }}. {{ ruleSummary(rule) }}
-                  </span>
-                  <span class="text-xs text-muted">{{ weightSummary(rule.weights) }}</span>
+          <section aria-labelledby="preset-rule-list" class="grid grid-cols-[1fr_auto] items-center gap-2">
+            <h3 id="preset-rule-list" class="text-sm font-medium text-highlighted">权重组</h3>
+            <UButton size="xs" variant="soft" icon="i-lucide-plus" @click="changeRules(true)">添加权重组</UButton>
+            <ul class="col-span-2 space-y-2">
+              <li v-for="(item, i) in draft.rules" :key="i">
+                <button type="button" :aria-pressed="active === i" @click="active = active === i ? -1 : i"
+                  class="flex w-full cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 rounded-md px-3 py-2 text-left transition-colors aria-[pressed=false]:hover:bg-elevated aria-pressed:bg-primary/5">
+                  <span class="text-sm font-medium" :class="active === i ? 'text-primary' : 'text-highlighted'">{{ i + 1 }}. {{ ruleSummary(item) }}</span>
+                  <span class="text-xs text-muted">{{ weightSummary(item.weights) }}</span>
                 </button>
               </li>
             </ul>
           </section>
-
-          <section v-if="activeRule" aria-labelledby="preset-rule-filters">
-            <div class="flex items-center justify-between gap-2">
-              <h3 id="preset-rule-filters" class="text-sm font-medium text-highlighted">匹配筛选</h3>
-              <UButton v-if="draft.rules.length > 1" size="xs" color="error" variant="ghost" icon="i-lucide-trash-2"
-                @click="removeRule(activeRule)">
-                删除权重组
-              </UButton>
-            </div>
-            <div class="mt-3 grid grid-cols-2 gap-3">
-              <UFormField label="部位">
-                <USelect :items="activeSlotOptions" :model-value="activeRule.slot" class="w-full" placeholder="请选择部位"
-                  @update:model-value="slot => activeRule && selectRuleSlot(activeRule, slot)" />
-              </UFormField>
-              <UFormField v-if="activeMainStatOptions.length > 1" label="主词条">
-                <USelect v-model="activeRule.mainStats" :items="activeMainStatOptions" multiple class="w-full"
-                  placeholder="请选择主词条" @update:model-value="saveError = undefined" />
+          <section v-if="rule" aria-labelledby="preset-rule-filters" class="grid grid-cols-[1fr_auto] items-center gap-x-2">
+            <h3 id="preset-rule-filters" class="text-sm font-medium text-highlighted">匹配筛选</h3>
+            <UButton v-if="draft.rules.length > 1" size="xs" color="error" variant="ghost" icon="i-lucide-trash-2" @click="changeRules(false)">删除权重组</UButton>
+            <div class="col-span-2 mt-3 grid grid-cols-2 gap-3">
+              <UFormField label="部位"><USelect :items="slotOptions" :model-value="rule.slot" class="w-full" placeholder="请选择部位" @update:model-value="selectSlot" /></UFormField>
+              <UFormField v-if="statOptions.length" label="主词条">
+                <USelect v-model="rule.mainStats" :items="statOptions" multiple class="w-full" placeholder="请选择主词条" @update:model-value="error = undefined" />
               </UFormField>
             </div>
-
-            <div class="mt-4 border-t border-default pt-4">
-              <div class="mb-3 flex items-center justify-between gap-2">
-                <h3 class="text-sm font-medium text-highlighted">副词条权重</h3>
-                <UTooltip text="全部清零">
-                  <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-eraser" aria-label="全部清零"
-                    @click="clearWeights" />
-                </UTooltip>
-              </div>
-              <div class="grid grid-cols-2 gap-x-8 gap-y-3">
-                <div v-for="({ shortName }, index) in Substats" :key="shortName"
-                  class="grid grid-cols-[3rem_minmax(0,1fr)_6.5rem] items-center gap-3">
-                  <span class="text-sm" :class="activeRule.weights[index] ? 'text-highlighted' : 'text-muted'">
-                    {{ shortName }}
-                  </span>
-                  <USlider v-model="activeRule.weights[index]" :min="0" :max="100" :step="1"
-                    :aria-label="`${shortName} 权重`" />
-                  <UInputNumber v-model="activeRule.weights[index]" :min="0" :max="100" :step="5" size="sm"
-                    :aria-label="`${shortName} 权重数值`" />
+            <div class="col-span-2 mt-4 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-3 border-t border-default pt-4">
+              <h3 class="text-sm font-medium text-highlighted">副词条权重</h3>
+              <UTooltip :text="clearWeights"><UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-eraser" :aria-label="clearWeights" @click="rule?.weights.fill(0)" /></UTooltip>
+              <div class="col-span-2 grid grid-cols-2 gap-x-8 gap-y-3">
+                <div v-for="({ shortName }, i) in Substats" :key="shortName" class="grid grid-cols-[3rem_minmax(0,1fr)_6.5rem] items-center gap-3">
+                  <span class="text-sm" :class="rule.weights[i] ? 'text-highlighted' : 'text-muted'">{{ shortName }}</span>
+                  <USlider v-model="rule.weights[i]" :min="0" :max="100" :step="1" :aria-label="`${shortName} 权重`" />
+                  <UInputNumber :model-value="rule.weights[i]" :min="0" :max="100" :step="5" size="sm" :aria-label="`${shortName} 权重数值`"
+                    @update:model-value="rule && (rule.weights[i] = $event ?? 0)" />
                 </div>
               </div>
             </div>
           </section>
-
-          <p v-if="saveError" role="alert" class="flex items-center gap-1.5 text-sm text-error">
-            <UIcon name="i-lucide-circle-alert" class="size-4 shrink-0" />
-            {{ saveError }}
-          </p>
-
+          <p v-if="error" role="alert" class="flex items-center gap-1.5 text-sm text-error"><UIcon name="i-lucide-circle-alert" class="size-4 shrink-0" />{{ error }}</p>
           <div class="flex items-center gap-3">
             <UButton type="submit" icon="i-lucide-save" :disabled="!draft.name.trim()">保存</UButton>
-            <UModal v-if="draft.id !== null" v-model:open="confirmingDelete" title="删除角色预设"
-              description="删除后，该预设会从评分列表中移除。">
-              <UButton class="ms-auto" color="error" variant="ghost" icon="i-lucide-trash-2">删除</UButton>
-              <template #footer>
-                <UButton color="neutral" variant="ghost" @click="confirmingDelete = false">取消</UButton>
-                <UButton color="error" @click="deletePreset">确认删除</UButton>
-              </template>
-            </UModal>
+            <UButton v-if="draft.id !== null" class="ms-auto" color="error" variant="ghost" icon="i-lucide-trash-2"
+              @click="confirmation = 'delete'">删除</UButton>
           </div>
         </form>
       </section>
     </div>
-
-    <UModal v-model:open="confirmingDiscard" title="放弃未保存的修改？"
-      description="当前预设的修改尚未保存，继续操作会丢失这些修改。">
+    <UModal :open="!!confirmation" :title="deleting ? '删除角色预设' : '放弃未保存的修改？'"
+      :description="deleting ? '删除后，该预设会从评分列表中移除。' : '当前预设的修改尚未保存，继续操作会丢失这些修改。'"
+      @update:open="!$event && (confirmation = undefined)">
       <template #footer>
-        <UButton color="neutral" variant="ghost" @click="confirmingDiscard = false">取消</UButton>
-        <UButton color="error" @click="confirmDiscard">放弃修改</UButton>
+        <UButton color="neutral" variant="ghost" @click="confirmation = undefined">取消</UButton>
+        <UButton color="error" @click="confirm">{{ deleting ? '确认删除' : '放弃修改' }}</UButton>
       </template>
     </UModal>
   </main>

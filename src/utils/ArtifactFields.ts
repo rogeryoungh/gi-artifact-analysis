@@ -1,5 +1,11 @@
 import type { ArtifactSetName } from "./ArtifactSets";
 
+const elements = { anemo: '风', geo: '岩', electro: '雷', dendro: '草', hydro: '水', pyro: '火', cryo: '冰' };
+type ElementDamage = `${keyof typeof elements}Damage`;
+const elementDamage = Object.fromEntries(Object.entries(elements).map(([element, name]) =>
+	[`${element}Damage`, `${name}元素伤害加成`],
+)) as Record<ElementDamage, string>;
+
 export const MainStatNames = {
 	hp: "生命值",
 	atk: "攻击力",
@@ -12,13 +18,7 @@ export const MainStatNames = {
 	critDamage: "暴击伤害",
 	healing: "治疗加成",
 	physicalDamage: "物理伤害加成",
-	anemoDamage: "风元素伤害加成",
-	geoDamage: "岩元素伤害加成",
-	electroDamage: "雷元素伤害加成",
-	dendroDamage: "草元素伤害加成",
-	hydroDamage: "水元素伤害加成",
-	pyroDamage: "火元素伤害加成",
-	cryoDamage: "冰元素伤害加成",
+	...elementDamage,
 } as const;
 
 export type MainStatKey = keyof typeof MainStatNames;
@@ -29,26 +29,16 @@ export const ArtifactSlots = {
 	flower: { label: "生之花", mainStats: ["hp"] },
 	feather: { label: "死之羽", mainStats: ["atk"] },
 	sands: { label: "时之沙", mainStats: [...sharedMainStats, "energyRecharge"] },
-	goblet: {
-		label: "空之杯",
-		mainStats: [
-			...sharedMainStats, "physicalDamage", "anemoDamage", "geoDamage", "electroDamage",
-			"dendroDamage", "hydroDamage", "pyroDamage", "cryoDamage",
-		],
-	},
+	goblet: { label: "空之杯", mainStats: [...sharedMainStats, "physicalDamage", ...Object.keys(elementDamage) as ElementDamage[]] },
 	circlet: { label: "理之冠", mainStats: [...sharedMainStats, "critRate", "critDamage", "healing"] },
 } as const satisfies Record<string, { label: string; mainStats: readonly MainStatKey[] }>;
 
 export type ArtifactSlot = keyof typeof ArtifactSlots;
 
-export const ArtifactSlotOptions = (Object.keys(ArtifactSlots) as ArtifactSlot[]).map(value => ({
-	label: ArtifactSlots[value].label,
-	value,
-}));
-
-const mainStatItems = Object.fromEntries(ArtifactSlotOptions.map(({ value: slot }) => [
-	slot,
-	ArtifactSlots[slot].mainStats.map(value => ({ label: MainStatNames[value], value })),
+const slots = Object.entries(ArtifactSlots) as [ArtifactSlot, (typeof ArtifactSlots)[ArtifactSlot]][];
+export const ArtifactSlotOptions = slots.map(([value, { label }]) => ({ value, label }));
+const mainStatItems = Object.fromEntries(slots.map(([slot, { mainStats }]) => [
+	slot, mainStats.map(value => ({ label: MainStatNames[value], value })),
 ])) as Record<ArtifactSlot, { label: string; value: MainStatKey }[]>;
 
 export function mainStatOptions(slot?: ArtifactSlot) {

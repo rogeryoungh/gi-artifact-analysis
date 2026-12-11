@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, h, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue';
 import ArtifactDropzone from './ArtifactDropzone.vue';
 import ArtifactResultEditor from './ArtifactResultEditor.vue';
 import ScoreChart from './ScoreChart.vue';
@@ -7,213 +7,110 @@ import ScorePanel, { type ScoreRow } from './ScorePanel.vue';
 import { OcrService } from '../services/OcrService';
 import { Substats, type Artifact } from '../utils/Artifact';
 import type { ArtifactFieldSelection } from '../utils/ArtifactFields';
-import { parseArtifact } from '../utils/ArtifactParse';
 import { calculateScoreDistribution } from '../utils/ArtifactScore';
-import type { CharacterPreset } from '../utils/CharacterPresets';
-import { matchingPresetRule } from '../utils/CharacterPresets';
+import { matchingPresetRule, type CharacterPreset } from '../utils/CharacterPresets';
 
+type Screenshot = {
+  file: File; url: string; fields?: ArtifactFieldSelection;
+  artifact?: Artifact; error?: string; result?: Artifact | null; editing?: boolean;
+};
 const { presets } = defineProps<{ presets: readonly CharacterPreset[] }>();
-const ocrService = new OcrService();
-const toast = useToast();
-let modelReady: Promise<void> | undefined;
-
-let pendingImage: File | undefined;
-const analyzing = ref(false);
-const imageUrl = ref<string | null>(null);
-const recognizeError = ref<string>();
-const result = shallowRef<Artifact | null>(null);
-const recognizedArtifact = shallowRef<Artifact | null>(null);
-const imageRevision = ref(0);
-const fieldSelection = shallowRef<ArtifactFieldSelection>();
-const editorOpen = ref(false);
-const selectedSlot = computed(() => fieldSelection.value?.slot);
-const selectedMainStat = computed(() => fieldSelection.value?.mainStat);
-const selectedSet = computed(() => fieldSelection.value?.setName);
-const chartPresetId = ref<string | null>(null);
-
-const scoredRows = computed<ScoreRow[]>(() => {
-  const artifact = result.value;
-  if (!artifact) return [];
-  const slot = selectedSlot.value;
-  const mainStat = selectedMainStat.value;
-  const rows: ScoreRow[] = [];
-  for (const preset of presets) {
-    const rule = matchingPresetRule(preset, slot, mainStat);
+const image = shallowRef<Screenshot>();
+const analyzing = computed(() => image.value?.result === undefined);
+const chartChoice = ref<string | null>(); // undefined: automatic; null: closed
+const scoreGroups = computed(() => {
+  const matching: ScoreRow[] = [], other: ScoreRow[] = [];
+  const { fields, result } = image.value ?? {};
+  if (result) for (const preset of presets) {
+    const rule = matchingPresetRule(preset, fields?.slot, fields?.mainStat);
     if (!rule) continue;
     const { id, name, setName } = preset;
-    rows.push({ id, name, setName, score: calculateScoreDistribution(artifact, rule.weights, mainStat) });
+    const score = calculateScoreDistribution(result, rule.weights, fields?.mainStat);
+    (setName === fields?.setName ? matching : other).push({ id, name, score });
   }
-  return rows;
+  const rank = (a: ScoreRow, b: ScoreRow) => b.score.p50 - a.score.p50;
+  return [{ title: '套装适配', rows: matching.sort(rank) }, { title: '散件适配', rows: other.sort(rank) }];
 });
-const scoreGroups = computed(() => {
-  const setName = selectedSet.value;
-  const matching: ScoreRow[] = [];
-  const other: ScoreRow[] = [];
-  for (const row of scoredRows.value) {
-    (row.setName === setName ? matching : other).push(row);
-  }
-  const byP50 = (a: ScoreRow, b: ScoreRow) => b.score.p50 - a.score.p50;
-  return [
-    { title: '套装适配', rows: matching.sort(byP50) },
-    { title: '散件适配', rows: other.sort(byP50) },
-  ];
+const chartRow = computed(() => {
+  const choice = chartChoice.value;
+  if (choice === null) return;
+  const [{ rows: matching }, { rows: other }] = scoreGroups.value;
+  const selected = choice && (matching.find(row => row.id === choice) ?? other.find(row => row.id === choice));
+  return selected || matching[0] || other[0];
 });
-const chartRow = computed(() => scoredRows.value.find(row => row.id === chartPresetId.value));
+watch(chartRow, row => { if (chartChoice.value && row?.id !== chartChoice.value) chartChoice.value = undefined; });
 
-// The chart follows the best-fitting preset until the user picks a row themselves.
-const chartPicked = ref(false);
-watch(scoreGroups, groups => {
-  if (chartPicked.value && (chartPresetId.value === null ||
-    groups.some(({ rows }) => rows.some(row => row.id === chartPresetId.value)))) return;
-  chartPicked.value = false;
-  chartPresetId.value = groups.find(({ rows }) => rows.length)?.rows[0]?.id ?? null;
-}, { immediate: true });
-
-function toggleChart(id: string) {
-  chartPicked.value = true;
-  chartPresetId.value = chartPresetId.value === id ? null : id;
-}
-
-function closeChart() {
-  chartPicked.value = true;
-  chartPresetId.value = null;
-}
-
-function setImage(file: File) {
-  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
-  imageUrl.value = URL.createObjectURL(file);
-  selectImage(file);
-}
-
+const ocr = new OcrService();
+const toast = useToast();
+let ready: Promise<void> | undefined;
 function loadModel() {
-  if (!modelReady) {
-    const description = ref('');
-    const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2);
-    const ready = ocrService.init((loaded, total) => {
-      const downloaded = `${mib(loaded)} MiB`;
-      description.value = !total ? downloaded
-        : loaded === total ? `${downloaded} · 正在初始化`
-        : `${mib(loaded)} / ${mib(total)} MiB · ${Math.floor(100 * loaded / total)}%`;
-    }).catch(error => {
-      modelReady = undefined;
-      throw error;
-    });
-    modelReady = toast.promise(ready, {
-      loading: { title: '正在加载 OCR 模型', description: () => h('span', description.value), close: false, progress: false },
-      success: { title: 'OCR 模型已就绪', color: 'success' },
-      error: error => ({ title: 'OCR 模型加载失败', description: String(error), color: 'error' }),
-    });
-  }
-  return modelReady;
+  if (ready) return ready;
+  const description = ref('');
+  const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2);
+  return ready = toast.promise(ocr.init((loaded, total) => {
+    description.value = total && loaded !== total
+      ? `${mib(loaded)} / ${mib(total)} MiB · ${Math.floor(100 * loaded / total)}%`
+      : `${mib(loaded)} MiB${total ? ' · 正在初始化' : ''}`;
+  }).catch(error => { ready = undefined; throw error; }), {
+    loading: { title: '正在加载 OCR 模型', description: () => h('span', description.value), close: false, progress: false },
+    success: { title: 'OCR 模型已就绪', color: 'success' },
+    error: error => ({ title: 'OCR 模型加载失败', description: String(error), color: 'error' }),
+  });
 }
-
-onMounted(() => { loadModel(); });
-
-onUnmounted(() => {
-  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
-});
+onMounted(() => { void loadModel(); });
+onUnmounted(() => { if (image.value) URL.revokeObjectURL(image.value.url); });
 
 async function selectImage(file: File) {
-  imageRevision.value++;
-  recognizedArtifact.value = null;
-  fieldSelection.value = undefined;
-  pendingImage = file;
-  result.value = null;
-  recognizeError.value = undefined;
-  editorOpen.value = false;
-  chartPresetId.value = null;
-  chartPicked.value = false;
-  if (analyzing.value) return;
-
-  analyzing.value = true;
-  while (pendingImage) {
-    const image = pendingImage;
-    pendingImage = undefined;
+  const previous = image.value;
+  if (previous) URL.revokeObjectURL(previous.url);
+  image.value = shallowReactive<Screenshot>({ file, url: URL.createObjectURL(file) });
+  chartChoice.value = undefined;
+  if (previous && previous.result === undefined) return; // The running loop will pick up the latest screenshot.
+  for (;;) {
+    const current: Screenshot = image.value;
     try {
       await loadModel();
-      if (pendingImage) continue;
-      const recognized = await ocrService.detectAndRecognize(image);
-      if (pendingImage) continue;
-
-      console.log('OCR 结果', recognized);
-      const parsed = parseArtifact(recognized);
-      fieldSelection.value = parsed.fields;
-      if ('error' in parsed) {
-        recognizeError.value = parsed.error;
-        editorOpen.value = true;
-        continue;
-      }
-      console.log('配对结果', parsed.artifact);
-      recognizedArtifact.value = parsed.artifact;
-      result.value = parsed.artifact;
-    } catch (error) {
-      if (!pendingImage) {
-        recognizeError.value = (error as Error).message;
-        editorOpen.value = true;
-      }
-    }
+      if (current !== image.value) continue;
+      Object.assign(current, await ocr.recognize(current.file));
+    } catch (error) { current.error = error instanceof Error ? error.message : String(error); }
+    if (current !== image.value) continue;
+    current.result = current.artifact ?? null;
+    current.editing = !current.result;
+    return;
   }
-  analyzing.value = false;
 }
 </script>
 
 <template>
-  <main class="flex flex-1 flex-col">
-    <section v-if="!imageRevision" class="mx-auto flex w-full max-w-2xl flex-1 items-center px-6 py-16">
-      <ArtifactDropzone class="w-full" :active="true" :image-url="imageUrl" @update="setImage">
-        <div class="flex flex-col items-center gap-2 px-6 text-center">
-          <span class="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <UIcon name="i-lucide-image-plus" class="size-6" />
-          </span>
-          <span class="mt-1 text-base font-medium text-highlighted">粘贴截图，或点击选择图片</span>
-          <span class="flex items-center gap-1 text-sm text-muted">
-            <UKbd value="Ctrl" /><UKbd value="V" />，或直接拖入
-          </span>
+  <main class="mx-auto w-full flex-1" :class="image
+    ? 'grid max-w-7xl grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start content-start gap-10 px-6 py-8 lg:px-8'
+    : 'flex max-w-2xl items-center px-6 py-16'">
+    <section class="w-full">
+      <ArtifactDropzone :image-url="image?.url ?? null" @update="selectImage" />
+      <template v-if="image">
+        <p v-if="analyzing" role="status" class="mt-4 flex items-center gap-2 text-sm text-muted">
+          <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" /> 正在处理截图…
+        </p>
+        <UAlert v-else-if="image.error && !image.result" color="error" variant="soft" icon="i-lucide-triangle-alert"
+          title="识别失败" :description="`${image.error}，请在下方手动填写。`" class="mt-4" />
+        <div v-if="image.result && !image.editing" class="mt-4 flex items-start gap-3">
+          <ul class="flex flex-wrap gap-1.5" aria-label="识别结果">
+            <li><UBadge color="neutral" variant="soft" size="lg" :label="`+${image.result.level}`" /></li>
+            <li v-for="stat in image.result.substats" :key="stat.key">
+              <UBadge variant="soft" size="lg">{{ Substats[stat.key].shortName }} {{ stat.value }}{{ Substats[stat.key].percent ? '%' : '' }}</UBadge>
+            </li>
+          </ul>
+          <UButton class="ms-auto shrink-0" size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" label="修改"
+            @click="image.editing = true" />
         </div>
-      </ArtifactDropzone>
+        <ArtifactResultEditor v-if="!analyzing" v-show="image.editing" :key="image.url" v-model="image.fields"
+          :recognized="image.artifact ?? null" @change="image.result = $event" @close="image.editing = false" />
+      </template>
     </section>
-
-    <div v-else class="mx-auto w-full max-w-7xl px-6 py-8 lg:px-8">
-      <div class="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start gap-10">
-        <section>
-          <ArtifactDropzone :active="true" :image-url="imageUrl" @update="setImage" />
-
-            <p v-if="analyzing" role="status" class="mt-4 flex items-center gap-2 text-sm text-muted">
-              <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" />
-              正在处理截图…
-            </p>
-            <UAlert v-else-if="recognizeError && !result" color="error" variant="soft" icon="i-lucide-triangle-alert"
-              title="识别失败" :description="`${recognizeError}，请在下方手动填写。`" class="mt-4" />
-
-            <div v-if="result && !editorOpen" class="mt-4 flex items-start gap-3">
-              <ul class="flex flex-wrap gap-1.5" aria-label="识别结果">
-                <li>
-                  <UBadge color="neutral" variant="soft" size="lg">+{{ result.level }}</UBadge>
-                </li>
-                <li v-for="substat in result.substats" :key="substat.key">
-                  <UBadge color="primary" variant="soft" size="lg">
-                    {{ Substats[substat.key].shortName }} {{ substat.value }}{{ Substats[substat.key].percent ? '%' : '' }}
-                  </UBadge>
-                </li>
-              </ul>
-              <UButton class="ms-auto shrink-0" size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil"
-                @click="editorOpen = true">
-                修改
-              </UButton>
-            </div>
-
-            <ArtifactResultEditor v-show="editorOpen" :key="imageRevision" :recognized="recognizedArtifact"
-              :recognizing="analyzing" :closable="!!result" v-model="fieldSelection" @change="result = $event"
-              @close="editorOpen = false" />
-        </section>
-
-        <div class="space-y-8">
-          <ScorePanel :groups="scoreGroups" :selected-id="chartPresetId" :loading="analyzing" :ready="!!result"
-            :has-presets="presets.length > 0" @select="toggleChart" />
-          <ScoreChart v-if="chartRow" :key="chartRow.id" :name="chartRow.name" :score="chartRow.score"
-            @close="closeChart" />
-        </div>
-      </div>
+    <div v-if="image" class="space-y-8">
+      <ScorePanel :groups="scoreGroups" :selected-id="chartRow?.id ?? null" :loading="analyzing" :ready="!!image.result"
+        :has-presets="presets.length > 0" @select="chartChoice = chartRow?.id === $event ? null : $event" />
+      <ScoreChart v-if="chartRow" :key="chartRow.id" :name="chartRow.name" :score="chartRow.score" @close="chartChoice = null" />
     </div>
   </main>
 </template>
