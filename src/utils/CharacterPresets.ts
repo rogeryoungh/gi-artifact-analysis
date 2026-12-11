@@ -22,12 +22,19 @@ export interface CharacterPreset extends PresetConfig {
 // Missing entries use the catalog, null hides a catalog entry, and a config overrides it or adds a user preset.
 export type PresetOverrides = Readonly<Record<string, PresetConfig | null>>;
 
-export function standardPresetRules(weights: readonly number[], sands: MainStatKey, goblet: MainStatKey): PresetRules {
+export function standardPresetRules(
+  weights: readonly number[],
+  { sands, goblet, circlet = ['critRate', 'critDamage'] }: {
+    sands: readonly MainStatKey[];
+    goblet: readonly MainStatKey[];
+    circlet?: readonly MainStatKey[];
+  },
+): PresetRules {
   return [
     { slot: 'flowerFeather', mainStats: [], weights },
-    { slot: 'sands', mainStats: [sands], weights },
-    { slot: 'goblet', mainStats: [goblet], weights },
-    { slot: 'circlet', mainStats: ['critRate', 'critDamage'], weights },
+    { slot: 'sands', mainStats: sands, weights },
+    { slot: 'goblet', mainStats: goblet, weights },
+    { slot: 'circlet', mainStats: circlet, weights },
   ];
 }
 
