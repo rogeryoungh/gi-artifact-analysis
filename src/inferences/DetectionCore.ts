@@ -1,15 +1,12 @@
 import { InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import { dbPostProcess } from '../utils/DBPostprocess';
-import { setWasmPath } from './Common';
+import { DET_MODEL_PATH } from './Common';
 
-// PaddlePaddle/PP-OCRv6_tiny_det_onnx @ 2ba1506c0380b8f0b03dd142459aac66d4421f6c
-const DET_MODEL_PATH = '/models/pp-ocrv6-tiny-det.onnx';
 const LONG_SIDE = 640;
 const STRIDE = 32;
 
-export async function initModel() {
-	setWasmPath();
-	return InferenceSession.create(DET_MODEL_PATH);
+export async function initModel(model?: Blob) {
+	return model ? InferenceSession.create(await model.arrayBuffer()) : InferenceSession.create(DET_MODEL_PATH);
 }
 
 function preprocess(image: ImageBitmap): Tensor {

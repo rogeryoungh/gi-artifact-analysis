@@ -1,19 +1,16 @@
 import { InferenceSession, Tensor } from "onnxruntime-web/wasm";
-import { setWasmPath } from "./Common";
+import { REC_MODEL_PATH, WORD_INDEX_PATH } from "./Common";
 
-// PaddlePaddle/PP-OCRv6_tiny_rec_onnx @ 2612ab37152ae0a677521bae4e1e3d4fb4cf7c30
-const MODEL_PATH = "/models/pp-ocrv6-tiny-rec";
 const HEIGHT = 48;
 const WIDTH_STEP = 32;
 const MAX_WIDTH = 3200;
 
-export async function initModel() {
-	setWasmPath();
-	return InferenceSession.create(`${MODEL_PATH}.onnx`);
+export async function initModel(model?: Blob) {
+	return model ? InferenceSession.create(await model.arrayBuffer()) : InferenceSession.create(REC_MODEL_PATH);
 }
 
 export async function initWordIndex(): Promise<string[]> {
-	const response = await fetch(`${MODEL_PATH}.json`);
+	const response = await fetch(WORD_INDEX_PATH);
 	if (!response.ok) throw new Error(`无法加载 PaddleOCR 字典（HTTP ${response.status}）`);
 	const chars: string[] = await response.json();
 	return ["", ...chars, " "];

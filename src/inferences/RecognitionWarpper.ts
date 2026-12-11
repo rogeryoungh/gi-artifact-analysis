@@ -8,8 +8,8 @@ export class RecognitionWorker {
 		this.worker = new AsyncWorker(new MyRecWorker());
 	}
 
-	async init() {
-		await this.worker.call("init", null);
+	async init(model: Blob) {
+		await this.worker.call("init", model);
 	}
 
 	async recognition(image: ImageBitmap): Promise<string> {

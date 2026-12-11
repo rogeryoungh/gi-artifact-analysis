@@ -8,8 +8,8 @@ export class DetectionWorker {
 		this.worker = new AsyncWorker(new MyDetWorker());
 	}
 
-	async init() {
-		await this.worker.call("init", null);
+	async init(model: Blob) {
+		await this.worker.call("init", model);
 	}
 
 	async detect(image: ImageBitmap): Promise<number[][]> {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, h, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import ArtifactDropzone from './ArtifactDropzone.vue';
 import ArtifactResultEditor from './ArtifactResultEditor.vue';
 import ScoreChart from './ScoreChart.vue';
@@ -13,13 +13,12 @@ import type { CharacterPreset } from '../utils/CharacterPresets';
 import { matchingPresetRule } from '../utils/CharacterPresets';
 
 const { presets } = defineProps<{ presets: readonly CharacterPreset[] }>();
-
 const ocrService = new OcrService();
-
+const toast = useToast();
 let modelReady: Promise<void> | undefined;
+
 let pendingImage: File | undefined;
 const analyzing = ref(false);
-const loadingModel = ref(false);
 const imageUrl = ref<string | null>(null);
 const recognizeError = ref<string>();
 const result = shallowRef<Artifact | null>(null);
@@ -86,6 +85,30 @@ function setImage(file: File) {
   selectImage(file);
 }
 
+function loadModel() {
+  if (!modelReady) {
+    const description = ref('');
+    const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2);
+    const ready = ocrService.init((loaded, total) => {
+      const downloaded = `${mib(loaded)} MiB`;
+      description.value = !total ? downloaded
+        : loaded === total ? `${downloaded} · 正在初始化`
+        : `${mib(loaded)} / ${mib(total)} MiB · ${Math.floor(100 * loaded / total)}%`;
+    }).catch(error => {
+      modelReady = undefined;
+      throw error;
+    });
+    modelReady = toast.promise(ready, {
+      loading: { title: '正在加载 OCR 模型', description: () => h('span', description.value), close: false, progress: false },
+      success: { title: 'OCR 模型已就绪', color: 'success' },
+      error: error => ({ title: 'OCR 模型加载失败', description: String(error), color: 'error' }),
+    });
+  }
+  return modelReady;
+}
+
+onMounted(() => { loadModel(); });
+
 onUnmounted(() => {
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
 });
@@ -107,15 +130,7 @@ async function selectImage(file: File) {
     const image = pendingImage;
     pendingImage = undefined;
     try {
-      if (!modelReady) {
-        loadingModel.value = true;
-        modelReady = ocrService.init().catch(error => {
-          modelReady = undefined;
-          throw error;
-        });
-      }
-      await modelReady;
-      loadingModel.value = false;
+      await loadModel();
       if (pendingImage) continue;
       const recognized = await ocrService.detectAndRecognize(image);
       if (pendingImage) continue;
@@ -136,8 +151,6 @@ async function selectImage(file: File) {
         recognizeError.value = (error as Error).message;
         editorOpen.value = true;
       }
-    } finally {
-      loadingModel.value = false;
     }
   }
   analyzing.value = false;
@@ -167,7 +180,7 @@ async function selectImage(file: File) {
 
             <p v-if="analyzing" role="status" class="mt-4 flex items-center gap-2 text-sm text-muted">
               <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" />
-              {{ loadingModel ? '正在加载识别模型…' : '正在识别截图…' }}
+              正在处理截图…
             </p>
             <UAlert v-else-if="recognizeError && !result" color="error" variant="soft" icon="i-lucide-triangle-alert"
               title="识别失败" :description="`${recognizeError}，请在下方手动填写。`" class="mt-4" />

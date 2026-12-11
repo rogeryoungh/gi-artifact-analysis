@@ -8,7 +8,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest<any>>) => {
   const { id, method, params } = e.data;
   try {
     if (method === "init") {
-      model = await initModel();
+      model = await initModel(params);
       self.postMessage({ id, result: "Successfully initialized model" });
     } else {
       const result = await detection(model!, params);

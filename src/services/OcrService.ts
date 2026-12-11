@@ -1,3 +1,4 @@
+import { DET_MODEL_PATH, REC_MODEL_PATH } from '../inferences/Common';
 import { Box } from '../utils/Box';
 import { DetectionWorker } from '../inferences/DetectionWarpper';
 import { RecognitionWorker } from '../inferences/RecognitionWarpper';
@@ -5,6 +6,34 @@ import { RecognitionWorker } from '../inferences/RecognitionWarpper';
 export interface OcrResult {
 	box: Box;
 	text: string;
+}
+
+interface AssetProgress {
+	loaded: number;
+	total?: number;
+}
+
+async function downloadModel(url: string, signal: AbortSignal, progress: AssetProgress, update: () => void) {
+	const response = await fetch(url, { signal });
+	if (!response.ok) {
+		throw new Error(`无法下载 ${url.split('/').pop()}（HTTP ${response.status}）`);
+	}
+	const encoding = response.headers.get('Content-Encoding');
+	const length = response.headers.get('Content-Length');
+	// Fetch streams decoded bytes, so a compressed Content-Length is not comparable.
+	if ((!encoding || encoding === 'identity') && length !== null) progress.total = Number(length);
+	update();
+	const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, controller) {
+			progress.loaded += chunk.byteLength;
+			update();
+			controller.enqueue(chunk);
+		},
+	}));
+	const blob = await new Response(body).blob();
+	progress.total = progress.loaded;
+	update();
+	return blob;
 }
 
 export class OcrService {
@@ -16,11 +45,22 @@ export class OcrService {
 		this.recWorker = new RecognitionWorker();
 	}
 
-	async init() {
-		await Promise.all([
-			this.detWorker.init(),
-			this.recWorker.init(),
-		]);
+	async init(onProgress: (loaded: number, total?: number) => void) {
+		const abort = new AbortController();
+		const det: AssetProgress = { loaded: 0 };
+		const rec: AssetProgress = { loaded: 0 };
+		const update = () => onProgress(
+			det.loaded + rec.loaded,
+			det.total !== undefined && rec.total !== undefined ? det.total + rec.total : undefined,
+		);
+		const [detModel, recModel] = await Promise.all([
+			downloadModel(DET_MODEL_PATH, abort.signal, det, update),
+			downloadModel(REC_MODEL_PATH, abort.signal, rec, update),
+		]).catch(error => {
+			abort.abort();
+			throw error;
+		});
+		await Promise.all([this.detWorker.init(detModel), this.recWorker.init(recModel)]);
 	}
 
 

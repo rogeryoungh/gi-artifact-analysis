@@ -9,7 +9,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest<any>>) => {
   const { id, method, params } = e.data;
   try {
     if (method === "init") {
-      [model, wordIndex] = await Promise.all([initModel(), initWordIndex()]);
+      [model, wordIndex] = await Promise.all([initModel(params), initWordIndex()]);
       self.postMessage({ id, result: "Successfully initialized model" });
     } else {
       const result = await recognition(model!, wordIndex!, params);
